@@ -32,9 +32,11 @@ TEMPLATE_TEST_CASE("TensorTree save/load preserves topology and tensor values ex
     using T = TestType;
     using Real = typename TensorTree<T>::Real;
     const bool use_filename = GENERATE(false, true);
-    CAPTURE(use_filename);
+    const bool with_branches = GENERATE(false, true);
+    CAPTURE(use_filename, with_branches);
     TemporaryTreeFile file;
     auto tree = makeTuckerTree(4, 1);
+    if (!with_branches) tree.branches.reset();
     tree.root = 4;
     tree.neigh.at(4) = IndexSet<int>({5, 1, 0});
     TensorTree<T> original(tree);
@@ -69,6 +71,14 @@ TEMPLATE_TEST_CASE("TensorTree save/load preserves topology and tensor values ex
     REQUIRE(loaded.tree.root == original.tree.root);
     REQUIRE(loaded.tree.nodes == original.tree.nodes);
     REQUIRE(loaded.tree.neigh == original.tree.neigh);
+    REQUIRE(loaded.tree.branches.has_value() == original.tree.branches.has_value());
+    if (original.tree.branches) {
+        REQUIRE(loaded.tree.branches->size() == original.tree.branches->size());
+        for (std::size_t i = 0; i < original.tree.branches->size(); ++i) {
+            REQUIRE(loaded.tree.branches->at(i).nodes == original.tree.branches->at(i).nodes);
+            REQUIRE(loaded.tree.branches->at(i).attachment == original.tree.branches->at(i).attachment);
+        }
+    }
     REQUIRE(loaded.M.size() == original.M.size());
     for (std::size_t node = 0; node < original.M.size(); ++node) {
         REQUIRE(loaded.M[node].n_rows == original.M[node].n_rows);

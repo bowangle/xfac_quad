@@ -5,7 +5,12 @@
 #include <queue>
 #include <iterator>
 #include <vector>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
 #include "xfac_quad/index_set.h"
+#include "xfac_quad/tree/branch.hpp"
 #include <map>
 #include <set>
 
@@ -16,6 +21,7 @@ public:
     int root = 0;                         // default root position
     std::set<int> nodes;                  // only the physical nodes appear in this set
     std::map<int, IndexSet<int> > neigh;  // mapping from a node index to a set of its neighbors and their respective ordering
+    std::optional<std::vector<Branch>> branches; // optional ordered paths, one per continuous variable
 
     TopologyTree(){}
     TopologyTree(int root_) : root{root_} {}
@@ -132,6 +138,9 @@ public:
 
     void save(std::ostream &out) const
     {
+        // Keep the legacy format unchanged when branch metadata is absent.
+        if (branches)
+            out << "XFAC_QUAD_TREE_V2\n";
         out<<root<<std::endl;
         out<<nodes.size()<<std::endl;
         for (const auto& n:nodes) out<<" "<<n;
@@ -143,6 +152,15 @@ public:
                 out<<" "<<n2;
             out<<std::endl;
         }
+        if (branches) {
+            out << branches->size() << '\n';
+            for (const auto& branch : *branches) {
+                out << branch.attachment << ' ' << branch.nodes.size();
+                for (int node : branch.nodes)
+                    out << ' ' << node;
+                out << '\n';
+            }
+        }
     }
 
     void save(std::string fileName) const { std::ofstream out(fileName); save(out); }
@@ -150,19 +168,52 @@ public:
     static TopologyTree load(std::ifstream& in)
     {
         TopologyTree tree;
-        in>>tree.root;
-        int L, L1, node, node1;
-        in>>L;
-        for(auto i=0;i<L;i++) {
-            in>>node;
+        in >> std::ws;
+        const bool has_branches = in.peek() == 'X';
+        if (has_branches) {
+            std::string header;
+            in >> header;
+            if (header != "XFAC_QUAD_TREE_V2")
+                throw std::runtime_error("TopologyTree::load: unsupported format");
+        }
+
+        int L = 0, L1 = 0, node = 0, node1 = 0;
+        if (!(in >> tree.root >> L) || L < 0)
+            throw std::runtime_error("TopologyTree::load: invalid physical-node count");
+        for (int i = 0; i < L; ++i) {
+            if (!(in >> node))
+                throw std::runtime_error("TopologyTree::load: invalid physical node");
             tree.nodes.insert(node);
         }
-        in>>L;
-        for(auto i=0;i<L;i++) {
-            in>>node>>L1;
-            for(auto j=0;j<L1;j++) {
-                in>>node1;
-                tree.neigh[node].push_back(node1);
+        if (!(in >> L) || L < 0)
+            throw std::runtime_error("TopologyTree::load: invalid node count");
+        for (int i = 0; i < L; ++i) {
+            if (!(in >> node >> L1) || L1 < 0)
+                throw std::runtime_error("TopologyTree::load: invalid neighbor count");
+            // Retain isolated nodes, whose neighbor lists are empty.
+            auto& neighbors = tree.neigh[node];
+            for (int j = 0; j < L1; ++j) {
+                if (!(in >> node1))
+                    throw std::runtime_error("TopologyTree::load: invalid neighbor");
+                neighbors.push_back(node1);
+            }
+        }
+        if (has_branches) {
+            int count = 0;
+            if (!(in >> count) || count < 0)
+                throw std::runtime_error("TopologyTree::load: invalid branch count");
+            tree.branches.emplace();
+            for (int i = 0; i < count; ++i) {
+                Branch branch;
+                int size = 0;
+                if (!(in >> branch.attachment >> size) || size < 0)
+                    throw std::runtime_error("TopologyTree::load: invalid branch");
+                for (int j = 0; j < size; ++j) {
+                    if (!(in >> node))
+                        throw std::runtime_error("TopologyTree::load: invalid branch node");
+                    branch.nodes.push_back(node);
+                }
+                tree.branches->push_back(std::move(branch));
             }
         }
         return tree;
@@ -266,6 +317,22 @@ inline TopologyTree makeTuckerTree(int dim, int nBit){
         // set physical nodes
         for(int i=0; i<dim * nBit; i++)
             tree.nodes.insert(i);
+    }
+    // Each variable follows the connected path i, i + dim, i + 2*dim, ... .
+    tree.branches.emplace(dim);
+    for (int i = 0; i < dim; ++i) {
+        auto& branch = tree.branches->at(i);
+        branch.nodes.reserve(nBit);
+        for (int bit = 0; bit < nBit; ++bit)
+            branch.nodes.push_back(i + bit * dim);
+
+        // The final node has at most one neighbor outside this variable's path.
+        // For dim == 2 it belongs to the other branch; for dim == 1 it is absent.
+        const auto endpoint = tree.neigh.find(branch.nodes.back());
+        if (endpoint != tree.neigh.end())
+            for (int neighbor : endpoint->second.from_int())
+                if (neighbor != -1 && (nBit == 1 || neighbor != branch.nodes[nBit - 2]))
+                    branch.attachment = neighbor;
     }
     return tree;
 }
