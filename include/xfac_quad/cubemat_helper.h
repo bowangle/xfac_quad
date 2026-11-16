@@ -54,6 +54,9 @@ struct Tensor3D {
     Eigen::Map<const MatrixX> slice_const(Eigen::Index k) const {
         return Eigen::Map<const MatrixX>(data.data() + k * n_rows * n_cols, n_rows, n_cols);
     }
+    MatrixX slice_copy(Eigen::Index k) const {
+        return slice_const(k).eval();
+    }
 
     // ---- col(j) = column as matrix (Armadillo: .col(j)) ----
     Eigen::Map<MatrixX, 0, Stride_dim> col_as_mat(Eigen::Index j) {
@@ -65,6 +68,9 @@ struct Tensor3D {
         return Eigen::Map<const MatrixX, 0, Stride_dim>(
             data.data() + j * n_rows, n_rows, n_slices,
             Stride_dim(n_rows * n_cols, 1));
+    }
+    MatrixX col_as_mat_copy(Eigen::Index j) const {
+        return col_as_mat_const(j).eval();
     }
 
     // ---- row_as_mat(i) (Armadillo) ----
@@ -78,41 +84,75 @@ struct Tensor3D {
             data.data() + i, n_cols, n_slices,
             Stride_dim(n_rows * n_cols, n_rows));
     }
+    MatrixX row_as_mat_copy(Eigen::Index i) const {
+        return row_as_mat_const(i).eval();
+    }
+
+    // ---- zero-copy matrix views, with column-major packed indices ----
+    // B(i, j + n_cols*k) = A(i,j,k), shape (n_rows, n_cols*n_slices).
+    Eigen::Map<MatrixX> flatten_as_matrix1() {
+        return Eigen::Map<MatrixX>(data.data(), n_rows, n_cols * n_slices);
+    }
+    Eigen::Map<const MatrixX> flatten_as_matrix1_const() const {
+        return Eigen::Map<const MatrixX>(data.data(), n_rows, n_cols * n_slices);
+    }
+
+    // B(i + n_rows*j, k) = A(i,j,k), shape (n_rows*n_cols, n_slices).
+    Eigen::Map<MatrixX> flatten_as_matrix2() {
+        return Eigen::Map<MatrixX>(data.data(), n_rows * n_cols, n_slices);
+    }
+    Eigen::Map<const MatrixX> flatten_as_matrix2_const() const {
+        return Eigen::Map<const MatrixX>(data.data(), n_rows * n_cols, n_slices);
+    }
+
+    // Merge the middle axis with the first axis when true, or the last axis
+    // when false. Views alias this tensor's storage; the copy owns its data.
+    // These operations do not permute axes or conjugate complex values.
+    Eigen::Map<MatrixX> flatten_middle(bool merge_with_first) {
+        return merge_with_first ? flatten_as_matrix2() : flatten_as_matrix1();
+    }
+    Eigen::Map<const MatrixX> flatten_middle_const(bool merge_with_first) const {
+        return merge_with_first ? flatten_as_matrix2_const() : flatten_as_matrix1_const();
+    }
+    MatrixX flatten_middle_copy(bool merge_with_first) const {
+        return flatten_middle_const(merge_with_first).eval();
+    }
 };
+
+// ================================================
+//              printing Tensor3D
+// =================================================
+template<typename T>
+std::ostream& operator<<(std::ostream& os, const Tensor3D<T>& X)
+{
+    os << "[" << X.n_rows << " " << X.n_cols << " " << X.n_slices << "]\n\n";
+    for (Eigen::Index id_left = 0; id_left < X.n_rows; ++id_left)
+    {
+        os << "[ ";   // slice start
+        for (Eigen::Index id_phys = 0; id_phys < X.n_cols; ++id_phys)
+        {
+            os << "[ ";
+            for (Eigen::Index id_right = 0; id_right < X.n_slices; ++id_right)
+                os << "(" << X(id_left,id_phys,id_right).real() << "," << X(id_left,id_phys,id_right).imag() << ") ";
+            os << "]\n";
+        }
+        os << "]\n\n"; // slice end
+    }
+    return os;
+}
+template<typename T>
+std::ostream& operator<<(std::ostream& out,
+                         const std::vector<Tensor3D<T>>& Xs)
+{
+    // Keep streamed serialization identical to TT::save, including the exact
+    // dd_128 trailer when required.
+    save_Tensor3D_to_arma(out, Xs);
+    return out;
+}
 
 // ============================================================
 // Helper functions matching xfac's cubemat_helper.h
 // ============================================================
-
-/// reshape a cube as a matrix B(i,jk)=A(i,j,k)
-template<class T>
-Eigen::Map<Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic>>
-cube_as_matrix1(Tensor3D<T>& A) {
-    return Eigen::Map<Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic>>(
-        A.data.data(), A.n_rows, A.n_cols * A.n_slices);
-}
-
-template<class T>
-Eigen::Map<const Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic>>
-cube_as_matrix1(Tensor3D<T> const& A) {
-    return Eigen::Map<const Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic>>(
-        A.data.data(), A.n_rows, A.n_cols * A.n_slices);
-}
-
-/// reshape a cube as a matrix B(ij,k)=A(i,j,k)
-template<class T>
-Eigen::Map<Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic>>
-cube_as_matrix2(Tensor3D<T>& A) {
-    return Eigen::Map<Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic>>(
-        A.data.data(), A.n_rows * A.n_cols, A.n_slices);
-}
-
-template<class T>
-Eigen::Map<const Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic>>
-cube_as_matrix2(Tensor3D<T> const& A) {
-    return Eigen::Map<const Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic>>(
-        A.data.data(), A.n_rows * A.n_cols, A.n_slices);
-}
 
 /// Unfold with axis cube_pos as columns; pack the other axes in column-major order.
 /// For a tensor A(i,j,k) of shape (I,J,K), the matrix B satisfies:
@@ -233,7 +273,7 @@ Tensor3D<T> cube_vec(Tensor3D<T> const& a, Eigen::MatrixBase<Derived> const& b, 
     } else {
         using Col = Eigen::Matrix<T, Eigen::Dynamic, 1>;
         Eigen::Map<Col> flattened(result.data.data(), a.n_rows * a.n_cols);
-        flattened = cube_as_matrix2(a) * b;
+        flattened = a.flatten_as_matrix2_const() * b;
     }
     return result;
 }

@@ -107,9 +107,9 @@ struct TensorCI2 {
         // left-to-right
         for (auto b = 0u; b+1 < tt_.M.size(); b++) {
             IndexSet<MultiIndex> Ib = kron(Iset[b], localSet[b]);
-            auto ci = CURDecomp<T>(cube_as_matrix2(tt_.M[b]), true, Real(0), param.bondDim);
+            auto ci = CURDecomp<T>(tt_.M[b].flatten_as_matrix2(), true, Real(0), param.bondDim);
             Mat M1 = ci.left();
-            Mat M2 = ci.right() * cube_as_matrix1(tt_.M[b+1]);
+            Mat M2 = ci.right() * tt_.M[b+1].flatten_as_matrix1();
             tt_.M[b] = Cube(M1.data(), tt_.M[b].n_rows, tt_.M[b].n_cols, M1.cols());
             tt_.M[b+1] = Cube(M2.data(), M2.rows(), tt_.M[b+1].n_cols, tt_.M[b+1].n_slices);
             Iset[b+1] = Ib.at(ci.row_pivots());
@@ -117,8 +117,8 @@ struct TensorCI2 {
         // right-to-left
         for (int b = static_cast<int>(tt_.M.size())-2; b >= 0; b--) {
             IndexSet<MultiIndex> Jb = kron(localSet[b+1], Jset[b+1]);
-            auto ci = CURDecomp<T>(cube_as_matrix1(tt_.M[b+1]), false, Real(0), param.bondDim);
-            Mat M1 = cube_as_matrix2(tt_.M[b]) * ci.left();
+            auto ci = CURDecomp<T>(tt_.M[b+1].flatten_as_matrix1(), false, Real(0), param.bondDim);
+            Mat M1 = tt_.M[b].flatten_as_matrix2() * ci.left();
             Mat M2 = ci.right();
             tt_.M[b] = Cube(M1.data(), tt_.M[b].n_rows, tt_.M[b].n_cols, M1.cols());
             tt_.M[b+1] = Cube(M2.data(), M2.rows(), tt_.M[b+1].n_cols, tt_.M[b+1].n_slices);
@@ -281,9 +281,9 @@ protected:
     {
         set_site_tensor(b, f.eval(kron(Iset[b], localSet[b]), Jset[b]));
         if (b < center)
-            set_site_tensor(b, compute_CU_on_rows(cube_as_matrix2(tt.M[b]), P[b]));
+            set_site_tensor(b, compute_CU_on_rows(tt.M[b].flatten_as_matrix2(), P[b]));
         else if (b > center)
-            set_site_tensor(b, compute_UR_on_cols(cube_as_matrix1(tt.M[b]), P.at(b-1)));
+            set_site_tensor(b, compute_UR_on_cols(tt.M[b].flatten_as_matrix1(), P.at(b-1)));
     }
 
     void set_site_tensor(int b, Mat const& M) {

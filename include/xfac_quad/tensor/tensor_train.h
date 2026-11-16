@@ -60,9 +60,9 @@ struct TensorTrain {
         using Mat=Eigen::Matrix<T,Eigen::Dynamic,Eigen::Dynamic>;
         Mat L=Mat::Identity(1,1);
         for(auto p=0u; p<M.size(); p++) {  // L(A,B) = L(a,b)*N(a,s,A)*M(b,s,B)
-            Mat LN=L.transpose()*cube_as_matrix1(tt.M.at(p));
+            Mat LN=L.transpose()*tt.M.at(p).flatten_as_matrix1_const();
             auto LNm=Eigen::Map<Mat>(LN.data(), LN.rows()*static_cast<Eigen::Index>(tt.M[p].n_cols), tt.M[p].n_slices);
-            L=LNm.transpose()*cube_as_matrix2(M[p]);
+            L=LNm.transpose()*M[p].flatten_as_matrix2_const();
         }
         return L(0,0);
     }
@@ -122,9 +122,9 @@ struct TensorTrain {
     void left_to_right(function<array<Eigen::Matrix<T,Eigen::Dynamic,Eigen::Dynamic>,2>(Eigen::Matrix<T,Eigen::Dynamic,Eigen::Dynamic>,bool)> mat_decomp)
     {
         for(auto i=0u; i+1<M.size(); i++) {
-            auto ab=mat_decomp(cube_as_matrix2(M[i]), true);
+            auto ab=mat_decomp(M[i].flatten_as_matrix2(), true);
             auto &M1=ab[0];
-            auto M2=(ab[1]*cube_as_matrix1(M[i+1])).eval();
+            auto M2=(ab[1]*M[i+1].flatten_as_matrix1()).eval();
             M[i]=Tensor3D<T>(M[i].n_rows, M[i].n_cols, M1.cols());
             std::copy(M1.data(), M1.data()+M1.size(), M[i].data.begin());
             M[i+1]=Tensor3D<T>(M2.rows(), M[i+1].n_cols, M[i+1].n_slices);
@@ -135,8 +135,8 @@ struct TensorTrain {
     void right_to_left(function<array<Eigen::Matrix<T,Eigen::Dynamic,Eigen::Dynamic>,2>(Eigen::Matrix<T,Eigen::Dynamic,Eigen::Dynamic>,bool)> mat_decomp)
     {
         for(int i=static_cast<int>(M.size())-1; i>0; i--) {
-            auto ab=mat_decomp(cube_as_matrix1(M[i]), false);
-            auto M1=(cube_as_matrix2(M[i-1])*ab[0]).eval();
+            auto ab=mat_decomp(M[i].flatten_as_matrix1(), false);
+            auto M1=(M[i-1].flatten_as_matrix2()*ab[0]).eval();
             auto &M2=ab[1];
             M[i-1]=Tensor3D<T>(M[i-1].n_rows, M[i-1].n_cols, M1.cols());
             std::copy(M1.data(), M1.data()+M1.size(), M[i-1].data.begin());
@@ -277,7 +277,7 @@ public:
     void updateSite(int s, Tensor3D<T> const& M, bool updateLeft)
     {
         if (!updateLeft && s>0) {   // R[s-1]=M(i,j,k)*R[s](k)*w[s](j)
-            auto MRv=cube_as_matrix2(M)*R[s];
+            auto MRv=M.flatten_as_matrix2_const()*R[s];
             auto MRvEval=MRv.eval();
             Eigen::Map<const Eigen::Matrix<T,Eigen::Dynamic,Eigen::Dynamic>> MR(MRvEval.data(), M.n_rows, M.n_cols);
             Eigen::Map<const Eigen::Matrix<Real,Eigen::Dynamic,1>> ws(
@@ -285,7 +285,7 @@ public:
             R[s-1]=MR*ws.template cast<T>();
         }
         if (updateLeft && s<static_cast<int>(L.size())-1) { // L[s+1]=w[s](j)*L[s](i)*M(i,j,k)
-            auto LMv=L[s]*cube_as_matrix1(M);
+            auto LMv=L[s]*M.flatten_as_matrix1_const();
             auto LMvEval=LMv.eval();
             Eigen::Map<const Eigen::Matrix<T,Eigen::Dynamic,Eigen::Dynamic>> LM(LMvEval.data(), M.n_cols, M.n_slices);
             Eigen::Map<const Eigen::Matrix<Real,1,Eigen::Dynamic>> ws(

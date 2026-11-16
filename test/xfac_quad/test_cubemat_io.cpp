@@ -98,6 +98,130 @@ T helper_test_value(int real, int imag)
 }
 
 template<typename T>
+void check_tensor_views_and_copies(const char* type_name)
+{
+    CAPTURE(type_name);
+    using MatrixX = typename Tensor3D<T>::MatrixX;
+    using ConstMap = Eigen::Map<const MatrixX>;
+
+    Tensor3D<T> cube(2, 3, 4);
+    for (Eigen::Index k = 0; k < cube.n_slices; k++)
+        for (Eigen::Index j = 0; j < cube.n_cols; j++)
+            for (Eigen::Index i = 0; i < cube.n_rows; i++)
+                cube(i, j, k) = helper_test_value<T>(
+                    static_cast<int>(1 + i + 2*j + 6*k),
+                    static_cast<int>(31 - i - 2*j - 6*k));
+    const auto original_data = cube.data;
+    const auto& read_only = cube;
+
+    auto matrix1 = cube.flatten_as_matrix1();
+    auto matrix2 = cube.flatten_as_matrix2();
+    auto const_matrix1 = read_only.flatten_as_matrix1_const();
+    auto const_matrix2 = read_only.flatten_as_matrix2_const();
+    static_assert(std::is_same_v<decltype(const_matrix1), ConstMap>);
+    static_assert(std::is_same_v<decltype(const_matrix2), ConstMap>);
+    static_assert(std::is_same_v<decltype(read_only.flatten_middle_const(true)), ConstMap>);
+
+    REQUIRE(matrix1.rows() == 2);
+    REQUIRE(matrix1.cols() == 12);
+    REQUIRE(matrix2.rows() == 6);
+    REQUIRE(matrix2.cols() == 4);
+    REQUIRE(const_matrix1.rows() == matrix1.rows());
+    REQUIRE(const_matrix1.cols() == matrix1.cols());
+    REQUIRE(const_matrix2.rows() == matrix2.rows());
+    REQUIRE(const_matrix2.cols() == matrix2.cols());
+    REQUIRE(matrix1.data() == cube.data.data());
+    REQUIRE(matrix2.data() == cube.data.data());
+    REQUIRE(const_matrix1.data() == cube.data.data());
+    REQUIRE(const_matrix2.data() == cube.data.data());
+
+    for (Eigen::Index k = 0; k < cube.n_slices; k++)
+        for (Eigen::Index j = 0; j < cube.n_cols; j++)
+            for (Eigen::Index i = 0; i < cube.n_rows; i++) {
+                REQUIRE(matrix1(i, j + 3*k) == cube(i, j, k));
+                REQUIRE(matrix2(i + 2*j, k) == cube(i, j, k));
+                REQUIRE(const_matrix1(i, j + 3*k) == cube(i, j, k));
+                REQUIRE(const_matrix2(i + 2*j, k) == cube(i, j, k));
+            }
+
+    for (Eigen::Index k = 0; k < cube.n_slices; k++) {
+        auto copy = read_only.slice_copy(k);
+        REQUIRE(copy.rows() == 2);
+        REQUIRE(copy.cols() == 3);
+        for (Eigen::Index j = 0; j < cube.n_cols; j++)
+            for (Eigen::Index i = 0; i < cube.n_rows; i++)
+                REQUIRE(copy(i, j) == cube(i, j, k));
+        copy(0, 0) = T(-99);
+        REQUIRE(cube.data == original_data);
+    }
+    for (Eigen::Index j = 0; j < cube.n_cols; j++) {
+        auto copy = read_only.col_as_mat_copy(j);
+        REQUIRE(copy.rows() == 2);
+        REQUIRE(copy.cols() == 4);
+        for (Eigen::Index k = 0; k < cube.n_slices; k++)
+            for (Eigen::Index i = 0; i < cube.n_rows; i++)
+                REQUIRE(copy(i, k) == cube(i, j, k));
+        copy(0, 0) = T(-99);
+        REQUIRE(cube.data == original_data);
+    }
+    for (Eigen::Index i = 0; i < cube.n_rows; i++) {
+        auto copy = read_only.row_as_mat_copy(i);
+        REQUIRE(copy.rows() == 3);
+        REQUIRE(copy.cols() == 4);
+        for (Eigen::Index k = 0; k < cube.n_slices; k++)
+            for (Eigen::Index j = 0; j < cube.n_cols; j++)
+                REQUIRE(copy(j, k) == cube(i, j, k));
+        copy(0, 0) = T(-99);
+        REQUIRE(cube.data == original_data);
+    }
+
+    const T original_last = cube(1, 2, 3);
+    const T replacement = helper_test_value<T>(-7, 13);
+    matrix1(1, 11) = replacement;
+    REQUIRE(cube(1, 2, 3) == replacement);
+    REQUIRE(const_matrix2(5, 3) == replacement);
+    matrix2(5, 3) = T(-11);
+    REQUIRE(cube(1, 2, 3) == T(-11));
+    REQUIRE(const_matrix1(1, 11) == T(-11));
+    cube(1, 2, 3) = original_last;
+
+    for (bool merge_with_first : {false, true}) {
+        CAPTURE(merge_with_first);
+        auto view = cube.flatten_middle(merge_with_first);
+        auto const_view = read_only.flatten_middle_const(merge_with_first);
+        auto copy = read_only.flatten_middle_copy(merge_with_first);
+        const Eigen::Index rows = merge_with_first ? 6 : 2;
+        const Eigen::Index cols = merge_with_first ? 4 : 12;
+        REQUIRE(view.rows() == rows);
+        REQUIRE(view.cols() == cols);
+        REQUIRE(const_view.rows() == rows);
+        REQUIRE(const_view.cols() == cols);
+        REQUIRE(copy.rows() == rows);
+        REQUIRE(copy.cols() == cols);
+        REQUIRE(view.data() == cube.data.data());
+        REQUIRE(const_view.data() == cube.data.data());
+        REQUIRE(copy.data() != cube.data.data());
+        for (Eigen::Index k = 0; k < cube.n_slices; k++)
+            for (Eigen::Index j = 0; j < cube.n_cols; j++)
+                for (Eigen::Index i = 0; i < cube.n_rows; i++) {
+                    const Eigen::Index row = merge_with_first ? i + 2*j : i;
+                    const Eigen::Index col = merge_with_first ? k : j + 3*k;
+                    REQUIRE(view(row, col) == cube(i, j, k));
+                    REQUIRE(const_view(row, col) == cube(i, j, k));
+                    REQUIRE(copy(row, col) == cube(i, j, k));
+                }
+        view(rows - 1, cols - 1) = replacement;
+        REQUIRE(cube(1, 2, 3) == replacement);
+        REQUIRE(const_view(rows - 1, cols - 1) == replacement);
+        REQUIRE(copy(rows - 1, cols - 1) == original_last);
+        copy(rows - 1, cols - 1) = T(-99);
+        REQUIRE(cube(1, 2, 3) == replacement);
+        cube(1, 2, 3) = original_last;
+    }
+    REQUIRE(cube.data == original_data);
+}
+
+template<typename T>
 void check_cube_helpers(const char* type_name)
 {
     CAPTURE(type_name);
@@ -209,6 +333,17 @@ TEST_CASE("Tensor3D cube evaluation and vector contraction", "[cubemat][helpers]
     check_cube_helpers<std::complex<double>>("complex<double>");
     check_cube_helpers<std::complex<float128>>("complex<float128>");
     check_cube_helpers<std::complex<dd_128>>("complex<dd_128>");
+}
+
+TEST_CASE("Tensor3D matrix views alias storage and copies remain independent",
+          "[cubemat][views][copies]")
+{
+    check_tensor_views_and_copies<double>("double");
+    check_tensor_views_and_copies<float128>("float128");
+    check_tensor_views_and_copies<dd_128>("dd_128");
+    check_tensor_views_and_copies<std::complex<double>>("complex<double>");
+    check_tensor_views_and_copies<std::complex<float128>>("complex<float128>");
+    check_tensor_views_and_copies<std::complex<dd_128>>("complex<dd_128>");
 }
 
 TEST_CASE("Tensor3D text I/O is exactly lossless for every supported real type",

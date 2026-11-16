@@ -137,7 +137,7 @@ struct TensorCI1 {
                 Pi_mat.push_back( buildPiAt(p) );
                 if (param.cond) Pi_bool.push_back( buildPiBoolAt(p) );
                 cross.push_back( {PiAt(p).Iset.pos(Iset[p+1]), PiAt(p).Jset.pos(Jset[p]),
-                                  cube_as_matrix2(T3[p]), cube_as_matrix1(T3[p+1])} );
+                                  T3[p].flatten_as_matrix2(), T3[p+1].flatten_as_matrix1()} );
             }
         } catch (...) {
             throw std::runtime_error("constructor TensorCI1(tci) failed. Try tci.makeCanonical() before");
@@ -197,14 +197,14 @@ struct TensorCI1 {
     /// computes the T*P^-1 at site p
     Cube get_TP1_at(int p) const
     {
-        Mat TP1 = mat_AB1(cube_as_matrix2(T3.at(p)), P[p]);
+        Mat TP1 = mat_AB1(T3.at(p).flatten_as_matrix2_const(), P[p]);
         return Cube(TP1.data(), Iset[p].size(), localSet[p].size(), Jset[p].size());
     }
 
     /// computes the P^-1*T at site p
     Cube get_P1T_at(int p) const
     {
-        Mat P1T = mat_A1B(P.at(p-1), cube_as_matrix1(T3[p]));
+        Mat P1T = mat_A1B(P.at(p-1), T3[p].flatten_as_matrix1_const());
         return Cube(P1T.data(), Iset[p].size(), localSet[p].size(), Jset[p].size());
     }
 
@@ -285,7 +285,7 @@ private:
     {
         if (p>=len()-1) return;
         vector<int> Pv=PiAt(p).setRows( kron(Iset[p], localSet[p]) );
-        cross[p].setRows(cube_as_matrix2(T3[p]), Pv);
+        cross[p].setRows(T3[p].flatten_as_matrix2(), Pv);
         if (param.cond) Pi_bool[p].setRows( kron(Iset[p], localSet[p]) );
     }
 
@@ -304,7 +304,7 @@ private:
     {
         if (p<0) return;
         vector<int> Qv=PiAt(p).setCols( kron(localSet[p+1], Jset[p+1]) );
-        cross[p].setCols(cube_as_matrix1(T3[p+1]), Qv);
+        cross[p].setCols(T3[p+1].flatten_as_matrix1(), Qv);
         if (param.cond) Pi_bool[p].setCols( kron(localSet[p+1], Jset[p+1]) );
     }
 
