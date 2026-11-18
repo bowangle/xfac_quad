@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <queue>
@@ -27,6 +28,20 @@ public:
     TopologyTree(int root_) : root{root_} {}
 
     std::size_t size() const { return neigh.size(); }
+
+    /// Print node IDs and orthogonal bonds; a trailing '-' marks a physical leg.
+    /// Tucker branches hang downward in metadata order, with compact spacing.
+    /// Other trees use a downward layout rooted at root. Dummy legs are omitted.
+    /// Optional physical_labels[node] is printed after that node's leg stub.
+    /// A nonempty list must cover every physical node ID; other entries are ignored.
+    void print(std::ostream& out = std::cout,
+               const std::vector<std::string>& physical_labels = {}) const;
+
+    void print(const std::vector<std::string>& physical_labels,
+               std::ostream& out = std::cout) const
+    {
+        print(out, physical_labels);
+    }
 
     void addEdge(int from, int to)
     {
@@ -245,11 +260,193 @@ private:
     static constexpr int dummy_node = -1; // special value used internally, do not attribute a node to this value
 };
 
+inline void TopologyTree::print(std::ostream& out,
+                                const std::vector<std::string>& physical_labels) const
+{
+    if (neigh.empty() && nodes.empty()) {
+        out << "(empty tree)\n";
+        return;
+    }
+    if (!neigh.contains(root) || neigh.contains(dummy_node))
+        throw std::invalid_argument("TopologyTree::print: invalid root or node ID");
+    for (int node : nodes) {
+        if (!neigh.contains(node))
+            throw std::invalid_argument("TopologyTree::print: missing physical node");
+        if (!physical_labels.empty()) {
+            if (node < 0 || static_cast<std::size_t>(node) >= physical_labels.size())
+                throw std::invalid_argument("TopologyTree::print: labels must cover every physical node ID");
+            if (physical_labels.at(node).find_first_of("\r\n\t") != std::string::npos)
+                throw std::invalid_argument("TopologyTree::print: physical labels must not contain line breaks or tabs");
+        }
+    }
+    const auto label = [&](int node) {
+        auto text = std::to_string(node);
+        if (nodes.contains(node)) {
+            text += '-';
+            if (!physical_labels.empty()) text += physical_labels.at(node);
+        }
+        return text;
+    };
+
+    // Validate and orient the graph without recursing or following dummy legs.
+    std::vector<int> order{root};
+    std::map<int, int> parent{{root, dummy_node}};
+    std::map<int, std::vector<int>> children;
+    std::map<int, std::size_t> depth{{root, 0}};
+    std::size_t pitch = 0;
+    for (std::size_t i = 0; i < order.size(); ++i) {
+        const int node = order[i];
+        pitch = std::max(pitch, std::max(std::to_string(node).size() + 3,
+                                         label(node).size() + 2));
+        for (int neighbor : neigh.at(node).from_int()) {
+            if (neighbor == dummy_node) continue;
+            if (!neigh.contains(neighbor) || !neigh.at(neighbor).to_int().contains(node))
+                throw std::invalid_argument("TopologyTree::print: asymmetric or undefined bond");
+            if (neighbor == parent.at(node)) continue;
+            if (!parent.emplace(neighbor, node).second)
+                throw std::invalid_argument("TopologyTree::print: graph contains a cycle");
+            children[node].push_back(neighbor);
+            depth[neighbor] = depth.at(node) + 1;
+            order.push_back(neighbor);
+        }
+    }
+    if (order.size() != neigh.size())
+        throw std::invalid_argument("TopologyTree::print: graph is disconnected");
+
+    // Leave two spaces after the widest node ID, physical-leg stub, and optional label.
+    std::vector<std::string> canvas;
+    const auto put = [&](std::size_t row, std::size_t column, const std::string& text) {
+        if (canvas.size() <= row) canvas.resize(row + 1);
+        auto& line = canvas[row];
+        if (line.size() < column + text.size()) line.resize(column + text.size(), ' ');
+        line.replace(column, text.size(), text);
+    };
+    const auto draw_branches = [&]() {
+        if (!branches || branches->empty()) return false;
+        std::set<int> covered;
+        for (const auto& branch : *branches) {
+            if (branch.nodes.empty()) return false;
+            for (std::size_t k = 0; k < branch.nodes.size(); ++k) {
+                const int node = branch.nodes[k];
+                if (!nodes.contains(node) || !covered.insert(node).second) return false;
+                std::set<int> expected, actual;
+                if (k > 0) expected.insert(branch.nodes[k - 1]);
+                const int next = k + 1 < branch.nodes.size() ? branch.nodes[k + 1] : branch.attachment;
+                if (next != dummy_node) expected.insert(next);
+                for (int neighbor : neigh.at(node).from_int())
+                    if (neighbor != dummy_node) actual.insert(neighbor);
+                if (actual != expected) return false;
+            }
+        }
+        if (covered != nodes) return false;
+
+        const auto count = branches->size();
+        std::vector<int> spine;
+        std::vector<std::size_t> first, last;
+        std::set<int> attachments;
+        if (neigh.size() == nodes.size()) {
+            if (count == 1) {
+                if (branches->front().attachment != dummy_node) return false;
+            } else if (count == 2) {
+                if (branches->at(0).attachment != branches->at(1).nodes.back() ||
+                    branches->at(1).attachment != branches->at(0).nodes.back()) return false;
+            } else {
+                return false;
+            }
+        } else {
+            // Recognize a junction spine with contiguous groups of attached branches.
+            // If metadata describes another topology, use the generic layout instead.
+            for (std::size_t i = 0; i < count; ++i) {
+                const int attachment = branches->at(i).attachment;
+                if (attachment == dummy_node || nodes.contains(attachment)) return false;
+                if (spine.empty() || spine.back() != attachment) {
+                    if (!attachments.insert(attachment).second) return false;
+                    if (!spine.empty() && !neigh.at(spine.back()).to_int().contains(attachment))
+                        return false;
+                    spine.push_back(attachment);
+                    first.push_back(i);
+                    last.push_back(i);
+                } else {
+                    last.back() = i;
+                }
+            }
+            if (spine.size() != neigh.size() - nodes.size()) return false;
+            for (std::size_t i = 0; i < spine.size(); ++i) {
+                const auto degree = last[i] - first[i] + 1 + (i > 0) + (i + 1 < spine.size());
+                if (degree > 3) return false;
+            }
+        }
+
+        const bool single_chain = count == 1 && spine.empty();
+        if (!single_chain) {
+            put(0, 0, std::string((count - 1) * pitch + 1, '-'));
+            for (std::size_t i = 0; i < spine.size(); ++i) {
+                const auto column = spine.size() == 1 ? (count - 1) / 2
+                    : i == 0 ? last[i] : first[i];
+                put(0, column * pitch, label(spine[i]));
+            }
+        }
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto& path = branches->at(i).nodes;
+            const std::size_t start = single_chain ? 0 : 2;
+            if (!single_chain) put(1, i * pitch, "|");
+            for (std::size_t k = 0; k < path.size(); ++k) {
+                put(start + 2 * k, i * pitch, label(path[path.size() - 1 - k]));
+                if (k + 1 < path.size()) put(start + 2 * k + 1, i * pitch, "|");
+            }
+        }
+        return true;
+    };
+
+    if (!draw_branches()) {
+        // Reserve disjoint leaf-column intervals for subtrees, then center parents.
+        std::map<int, std::size_t> width, left, column;
+        for (auto it = order.rbegin(); it != order.rend(); ++it) {
+            std::size_t leaves = 0;
+            for (int child : children[*it]) leaves += width.at(child);
+            width[*it] = std::max<std::size_t>(1, leaves);
+        }
+        left[root] = 0;
+        for (int node : order) {
+            column[node] = left.at(node) * pitch + (width.at(node) - 1) * pitch / 2;
+            auto next = left.at(node);
+            for (int child : children[node]) {
+                left[child] = next;
+                next += width.at(child);
+            }
+        }
+        for (int node : order) {
+            const auto row = 3 * depth.at(node);
+            put(row, column.at(node), label(node));
+            const auto& descendants = children[node];
+            if (descendants.empty()) continue;
+            put(row + 1, column.at(node), "|");
+            if (descendants.size() == 1) {
+                put(row + 2, column.at(node), "|");
+            } else {
+                const auto begin = column.at(descendants.front());
+                const auto end = column.at(descendants.back());
+                put(row + 2, begin, std::string(end - begin + 1, '-'));
+            }
+        }
+    }
+
+    for (const auto& line : canvas) {
+        const auto end = line.find_last_not_of(' ');
+        if (end != std::string::npos) out << line.substr(0, end + 1);
+        out << '\n';
+    }
+}
+
 inline TopologyTree makeTuckerTree(int dim, int nBit){
-    /// Return a Tucker tree.
-    //  Convention: The nodes are first running over physical, then over artificial nodes.
-    //  Physical nodes have index from 0 to dim * nBit - 1, the dim - 2 artificial nodes follow consecutively.
-    //  Convention in the visualitions below: x refers to artificial nodes, o to physical nodes
+    /// Return a Tucker tree with one contiguous physical-node block per variable.
+    // Variable i, bit k (least-significant first), belongs to node i*nBit + k.
+    // This matches MultQTGrid with nBit bits per variable: grid bits can be
+    // passed directly to TensorTree::eval and TTCI_runner without permutation.
+    // Branch i records these nodes from the leaf toward its attachment.
+    // Physical IDs are 0 .. dim*nBit-1; max(dim-2, 0) artificial nodes follow.
+    // Unlike the original xfac grid, MultQTGrid groups rather than interleaves bits.
+    // In the diagrams below, x denotes artificial nodes and o physical nodes.
 
     TopologyTree tree;
 
@@ -264,50 +461,50 @@ inline TopologyTree makeTuckerTree(int dim, int nBit){
         for(int i=0; i<nBit - 1; i++)
             tree.addEdge(i, i + 1);
 
-        // set physical nodes
-        for(int i=0; i<nBit; i++)
+        // Set physical nodes, including adjacency for the isolated one-site case.
+        for(int i=0; i<nBit; i++) {
             tree.nodes.insert(i);
+            tree.neigh[i];
+        }
 
     } else if (dim == 2) {
-        //  special case with only physical nodes. tree plotted horizonally:
-        //   o 0 ---  o 2 ---  o 4 --- . . . --- o ( 2 * nBit - 2)
-        //                                       |
-        //   o 1 ---  o 3 ---  o 5 --- . . . --- o (2 * nBit - 1)
+        // Special case with only physical nodes:
+        //   o 0 ------ o 1 -------- . . . --- o (nBit - 1)
+        //                                   |
+        //   o nBit --- o (nBit+1) -- . . . --- o (2*nBit - 1)
 
-        // horizontal connections between physical nodes
+        // Horizontal connections within each variable's contiguous bit block.
         for(int i=0; i<dim; i++)
             for(int j=0; j<nBit-1; j++)
-                tree.addEdge(i + j * dim, i + (j + 1) * dim);
+                tree.addEdge(i * nBit + j, i * nBit + j + 1);
 
-        // vertical connection between physical nodes
-        tree.addEdge(2 * nBit - 2, 2 * nBit - 1);
+        // Connect the two branch endpoints.
+        tree.addEdge(nBit - 1, 2 * nBit - 1);
 
         // set physical nodes
         for(int i=0; i<2 * nBit; i++)
             tree.nodes.insert(i);
 
     } else {
-        //  General case. Index convention example for dim = 4, nBit = 2
-        //  note that the left and right corners of the artificial nodes are missing
+        // General case, dim = 4 and nBit = 2:
         //
-        //         8     9
-        //     --- x --- x --
-        //    /    |     |    \    //
-        //   o 4   o 5   o 6   o 7
-        //   |     |     |     |
-        //   o 0   o 1   o 2   o 3
+        //          8 -------- 9
+        //         / \        / \  (branch attachments)
+        //        1   3      5   7
+        //        |   |      |   |
+        //        0   2      4   6
 
-        // vertical connections between physical nodes
+        // Vertical connections within each variable's contiguous bit block.
         for(int i=0; i<dim; i++)
             for(int j=0; j<nBit-1; j++)
-                tree.addEdge(i + j * dim, i + (j + 1) * dim);
+                tree.addEdge(i * nBit + j, i * nBit + j + 1);
 
-        // vertical connections between physical nodes and artificial nodes (exclude leftmost and rightmost)
+        // Attach interior branch endpoints to their artificial nodes.
         for(int i=1; i<dim - 1; i++)
-            tree.addEdge((nBit - 1) * dim + i, dim * nBit + i - 1);
+            tree.addEdge((i + 1) * nBit - 1, dim * nBit + i - 1);
 
-        // leftmost and rightmost vertical connections between physical nodes and artificial nodes
-        tree.addEdge((nBit - 1) * dim, dim * nBit);
+        // Attach the first and last branch endpoints.
+        tree.addEdge(nBit - 1, dim * nBit);
         tree.addEdge(dim * nBit - 1, (nBit + 1) * dim - 3);
 
         // horizontal connection between artificial nodes
@@ -318,13 +515,13 @@ inline TopologyTree makeTuckerTree(int dim, int nBit){
         for(int i=0; i<dim * nBit; i++)
             tree.nodes.insert(i);
     }
-    // Each variable follows the connected path i, i + dim, i + 2*dim, ... .
+    // Variable i follows i*nBit, i*nBit+1, ... , (i+1)*nBit-1.
     tree.branches.emplace(dim);
     for (int i = 0; i < dim; ++i) {
         auto& branch = tree.branches->at(i);
         branch.nodes.reserve(nBit);
         for (int bit = 0; bit < nBit; ++bit)
-            branch.nodes.push_back(i + bit * dim);
+            branch.nodes.push_back(i * nBit + bit);
 
         // The final node has at most one neighbor outside this variable's path.
         // For dim == 2 it belongs to the other branch; for dim == 1 it is absent.

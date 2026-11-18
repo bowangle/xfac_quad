@@ -18,8 +18,8 @@ TEMPLATE_TEST_CASE("Tree sum agrees with an explicit sum over every physical and
     using std::abs;
 
     auto tree = makeTuckerTree(3, 2);
-    tree.neigh.at(3) = IndexSet<int>({6, 0});
-    tree.neigh.at(6) = IndexSet<int>({5, 4, 3});
+    tree.neigh.at(1) = IndexSet<int>({6, 0});
+    tree.neigh.at(6) = IndexSet<int>({5, 3, 1});
     TensorTree<T> tt(tree);
     std::vector<std::array<Eigen::Index, 3>> shapes(tree.size(), {1, 1, 1});
     std::size_t physical_configurations = 1;

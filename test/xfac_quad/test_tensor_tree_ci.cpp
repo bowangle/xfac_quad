@@ -36,8 +36,8 @@ TEMPLATE_TEST_CASE("get_T3 and get_TP1 agree with independent entrywise referenc
     TensorTreeCI<T> ci;
     REQUIRE(ci.len() == 0);
     ci.tree = makeTuckerTree(3, 2);
-    ci.tree.neigh.at(3) = IndexSet<int>({6, 0});
-    ci.tree.neigh.at(6) = IndexSet<int>({5, 4, 3});
+    ci.tree.neigh.at(1) = IndexSet<int>({6, 0});
+    ci.tree.neigh.at(6) = IndexSet<int>({5, 3, 1});
     ci.f = TensorFunction<T>{function, use_cache, false};
     ci.localSet.resize(local_dimensions.size());
     for (std::size_t node = 0; node < local_dimensions.size(); ++node)

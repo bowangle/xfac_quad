@@ -65,21 +65,9 @@ inline std::vector<std::vector<int>> sample_indices(int dim, int bits, std::size
     return samples;
 }
 
-/// Relabel makeTuckerTree's interleaved physical IDs (axis + bit*dim) into
-/// grouped IDs (axis*bits + bit). Edges and neighbor/leg ordering are unchanged.
+/// Tucker node IDs already match MultQTGrid's grouped, least-significant-first bits.
 inline xfac_quad::TopologyTree grouped_tucker_tree(int dim, int bits) {
-    const auto source = xfac_quad::makeTuckerTree(dim, bits);
-    const int physical_count = dim * bits;
-    const auto grouped_id = [=](int node) {
-        return node < physical_count ? (node % dim) * bits + node / dim : node;
-    };
-    xfac_quad::TopologyTree result(grouped_id(source.root));
-    for (int node : source.nodes) result.nodes.insert(grouped_id(node));
-    for (const auto& [node, neighbors] : source.neigh) {
-        auto& target = result.neigh[grouped_id(node)];
-        for (int neighbor : neighbors.from_int()) target.push_back(grouped_id(neighbor));
-    }
-    return result;
+    return xfac_quad::makeTuckerTree(dim, bits);
 }
 
 template<typename Real, typename Scalar>

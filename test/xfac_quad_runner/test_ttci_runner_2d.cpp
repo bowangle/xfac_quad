@@ -22,24 +22,6 @@ static constexpr int kBondDim = 100;
 static constexpr int kNbPointRes = 200;
 static constexpr int kNbPointErr = 2000;
 
-// makeTuckerTree interleaves coordinate bits. Relabel to MultQTGrid's grouped
-// ordering (all x bits, then all y bits), preserving neighbor/leg ordering.
-static xfac_quad::TopologyTree grouped_tree_2d()
-{
-    const auto source = xfac_quad::makeTuckerTree(2, kNBit);
-    const auto grouped_id = [](int node) {
-        return (node % 2) * kNBit + node / 2;
-    };
-    xfac_quad::TopologyTree tree(grouped_id(source.root));
-    for (int node : source.nodes) tree.nodes.insert(grouped_id(node));
-    for (const auto& [node, neighbors] : source.neigh) {
-        auto& target = tree.neigh[grouped_id(node)];
-        for (int neighbor : neighbors.from_int())
-            target.push_back(grouped_id(neighbor));
-    }
-    return tree;
-}
-
 template <typename Scalar>
 struct ConfigResult {
     using Real = typename Eigen::NumTraits<Scalar>::Real;
@@ -75,7 +57,8 @@ ConfigResult<Scalar> run_config(const std::string& type_label,
     // ---- grid and 2D Tucker topology ----
     qtgrid::MultQTGrid<Real, Sint> grid({Real(0), Real(0)}, {Real(1), Real(1)},
                                {kNBit, kNBit});
-    const auto tree = grouped_tree_2d();
+    // Node blocks already match MultQTGrid: all x bits, then all y bits.
+    const auto tree = xfac_quad::makeTuckerTree(2, kNBit);
 
     // ---- a non-default pivot1, to verify propagation ----
     std::vector<int> pivot1_custom(2 * kNBit, 1);

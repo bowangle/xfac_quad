@@ -6,6 +6,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -240,7 +241,7 @@ TEST_CASE("TopologyTree single-node validation", "[tree][validation]")
 TEST_CASE("Tucker tree construction", "[tree][construction][tucker]")
 {
     for (const auto& dimensions : std::vector<std::pair<int, int>>{
-             {1, 3}, {2, 1}, {2, 3}, {3, 1}, {4, 2}, {6, 3}}) {
+             {1, 1}, {1, 3}, {2, 1}, {2, 3}, {3, 1}, {4, 2}, {6, 3}}) {
         const auto [dim, nBit] = dimensions;
         CAPTURE(dim, nBit);
         const auto tree = xfac_quad::makeTuckerTree(dim, nBit);
@@ -261,6 +262,219 @@ TEST_CASE("Tucker tree construction", "[tree][construction][tucker]")
     }
 }
 
+TEST_CASE("Tree printing uses compact downward branches and physical-leg stubs", "[tree][print]")
+{
+    const auto tree = xfac_quad::makeTuckerTree(4, 2);
+    std::ostringstream out;
+    tree.print(out);
+    REQUIRE(out.str() ==
+        "----8---9----\n"
+        "|   |   |   |\n"
+        "1-  3-  5-  7-\n"
+        "|   |   |   |\n"
+        "0-  2-  4-  6-\n");
+}
+
+TEST_CASE("Physical-leg labels follow node IDs in either grid bit order", "[tree][print]")
+{
+    const bool reversed_bits = GENERATE(false, true);
+    const auto tree = xfac_quad::makeTuckerTree(2, 3);
+    const std::vector<std::string> labels = reversed_bits
+        ? std::vector<std::string>{"x2", "x1", "x0", "y2", "y1", "y0"}
+        : std::vector<std::string>{"x0", "x1", "x2", "y0", "y1", "y2"};
+    std::ostringstream out;
+    tree.print(labels, out);
+    const std::string expected = reversed_bits
+        ? "-------\n|     |\n2-x0  5-y0\n|     |\n1-x1  4-y1\n|     |\n0-x2  3-y2\n"
+        : "-------\n|     |\n2-x2  5-y2\n|     |\n1-x1  4-y1\n|     |\n0-x0  3-y0\n";
+    REQUIRE(out.str() == expected);
+    std::ostringstream stream_first;
+    tree.print(stream_first, labels);
+    REQUIRE(stream_first.str() == expected);
+}
+
+TEST_CASE("Physical-leg labels use node IDs rather than physical-node positions", "[tree][print]")
+{
+    TopologyTree tree(42);
+    tree.neigh[42];
+    tree.nodes.insert(42);
+    std::vector<std::string> labels(43);
+    labels[0] = "wrong";
+    labels[42] = "time";
+    std::ostringstream out;
+    tree.print(labels, out);
+    REQUIRE(out.str() == "42-time\n");
+}
+
+TEST_CASE("Junctions ignore physical-leg labels", "[tree][print]")
+{
+    const auto tree = xfac_quad::makeTuckerTree(3, 1);
+    const std::vector<std::string> labels{"x0", "y0", "z0", "ignored_junction_label"};
+    std::ostringstream out;
+    tree.print(labels, out);
+    REQUIRE(out.str() == "------3------\n|     |     |\n0-x0  1-y0  2-z0\n");
+}
+
+TEST_CASE("Long physical-leg labels remain aligned for twenty variables", "[tree][print]")
+{
+    const int dim = 20, bits = 12;
+    const auto tree = xfac_quad::makeTuckerTree(dim, bits);
+    std::vector<std::string> labels(dim * bits);
+    for (int variable = 0; variable < dim; ++variable)
+        for (int bit = 0; bit < bits; ++bit)
+            labels[variable * bits + bit] = "variable_" + std::to_string(variable) + "_bit_" + std::to_string(bit);
+    std::size_t pitch = 0;
+    for (const auto& [node, neighbors] : tree.neigh) {
+        const auto id = std::to_string(node);
+        pitch = std::max(pitch, id.size() + 3);
+        if (tree.nodes.contains(node))
+            pitch = std::max(pitch, id.size() + 1 + labels.at(node).size() + 2);
+    }
+    std::ostringstream out;
+    tree.print(labels, out);
+    std::istringstream input(out.str());
+    std::vector<std::string> lines;
+    for (std::string line; std::getline(input, line);) lines.push_back(line);
+    REQUIRE(lines.size() == static_cast<std::size_t>(2 * bits + 1));
+    for (int variable = 0; variable < dim; ++variable)
+        for (int level = 0; level < bits; ++level) {
+            const int node = (variable + 1) * bits - 1 - level;
+            const auto text = std::to_string(node) + "-" + labels.at(node);
+            REQUIRE(lines.at(2 * level + 1).at(variable * pitch) == '|');
+            REQUIRE(lines.at(2 * level + 2).substr(variable * pitch, text.size()) == text);
+        }
+}
+
+TEST_CASE("Invalid physical-leg labels are rejected before printing", "[tree][print]")
+{
+    const auto tree = xfac_quad::makeTuckerTree(2, 3);
+    std::vector<std::string> labels(6, "x0");
+    SECTION("list does not cover every physical node ID") { labels.resize(5); }
+    SECTION("newline") { labels[0] = "x\n0"; }
+    SECTION("carriage return") { labels[0] = "x\r0"; }
+    SECTION("tab") { labels[0] = "x\t0"; }
+    std::ostringstream out;
+    REQUIRE_THROWS_AS(tree.print(labels, out), std::invalid_argument);
+    REQUIRE(out.str().empty());
+}
+
+TEST_CASE("Tree printing handles empty, single-site, and linear trees", "[tree][print]")
+{
+    std::ostringstream out;
+    SECTION("empty") {
+        TopologyTree{}.print(out);
+        REQUIRE(out.str() == "(empty tree)\n");
+    }
+    SECTION("single site") {
+        xfac_quad::makeTuckerTree(1, 1).print(out);
+        REQUIRE(out.str() == "0-\n");
+    }
+    SECTION("one variable") {
+        xfac_quad::makeTuckerTree(1, 3).print(out);
+        REQUIRE(out.str() == "2-\n|\n1-\n|\n0-\n");
+    }
+    SECTION("two variables connected at their endpoints") {
+        xfac_quad::makeTuckerTree(2, 3).print(out);
+        REQUIRE(out.str() ==
+            "-----\n|   |\n2-  5-\n|   |\n1-  4-\n|   |\n0-  3-\n");
+    }
+}
+
+TEST_CASE("Tree printing aligns up to twenty variables and multi-digit IDs", "[tree][print]")
+{
+    const int dim = GENERATE(3, 4, 20);
+    const int bits = GENERATE(1, 3, 30);
+    CAPTURE(dim, bits);
+    const auto tree = xfac_quad::makeTuckerTree(dim, bits);
+    std::ostringstream out;
+    tree.print(out);
+    const auto text = out.str();
+    REQUIRE(text.find_first_not_of("0123456789 -|\n") == std::string::npos);
+
+    std::istringstream rows(text);
+    std::vector<std::string> lines;
+    for (std::string line; std::getline(rows, line);) {
+        REQUIRE_FALSE(line.empty());
+        REQUIRE(line.back() != ' ');
+        lines.push_back(line);
+    }
+    REQUIRE(lines.size() == static_cast<std::size_t>(2 * bits + 1));
+    const auto pitch = std::to_string(tree.neigh.rbegin()->first).size() + 3;
+    for (int variable = 0; variable < dim; ++variable)
+        for (int level = 0; level < bits; ++level) {
+            const auto column = variable * pitch;
+            const auto label = std::to_string((variable + 1) * bits - 1 - level) + "-";
+            REQUIRE(lines.at(2 * level + 1).at(column) == '|');
+            REQUIRE(lines.at(2 * level + 2).substr(column, label.size()) == label);
+        }
+
+    // Every actual node appears once, and routing introduces no extra node labels.
+    auto labels = text;
+    for (char& c : labels)
+        if (c == '-' || c == '|') c = ' ';
+    std::istringstream input(labels);
+    std::map<int, int> occurrences;
+    for (int node; input >> node;) ++occurrences[node];
+    REQUIRE(input.eof());
+    REQUIRE(occurrences.size() == tree.size());
+    for (const auto& [node, neighbors] : tree.neigh)
+        REQUIRE(occurrences.at(node) == 1);
+}
+
+TEST_CASE("Tree printing supports unequal branch lengths", "[tree][print]")
+{
+    auto tree = xfac_quad::makeTuckerTree(3, 2);
+    tree.addEdge(7, 0);
+    tree.nodes.insert(7);
+    auto& path = tree.branches->at(0).nodes;
+    path.insert(path.begin(), 7);
+    std::ostringstream out;
+    tree.print(out);
+    REQUIRE(out.str() ==
+        "----6----\n|   |   |\n1-  3-  5-\n|   |   |\n0-  2-  4-\n|\n7-\n");
+}
+
+TEST_CASE("Tree printing falls back to the rooted topology and ignores dummy legs", "[tree][print]")
+{
+    const bool incompatible_metadata = GENERATE(false, true);
+    TopologyTree tree(10);
+    tree.addEdge(10, 2);
+    tree.addEdge(10, 30);
+    tree.addEdge(10, 100);
+    tree.nodes = {2, 30, 100};
+    tree.neigh.at(2).push_back(-1);
+    if (incompatible_metadata)
+        tree.branches = std::vector<xfac_quad::Branch>{{{2, 2}, 10}};
+    const auto original = tree;
+    std::ostringstream out;
+    tree.print(out);
+    REQUIRE(out.str() == "      10\n      |\n-------------\n2-    30-   100-\n");
+    require_same_topology(tree, original);
+}
+
+TEST_CASE("Tree printing rejects invalid graphs without producing partial output", "[tree][print]")
+{
+    TopologyTree tree;
+    SECTION("cycle") {
+        tree.addEdge(0, 1);
+        tree.addEdge(1, 2);
+        tree.addEdge(2, 0);
+    }
+    SECTION("disconnected") {
+        tree.neigh[0];
+        tree.neigh[1];
+    }
+    SECTION("undefined neighbor") {
+        tree.neigh[0].push_back(1);
+    }
+    SECTION("missing root") {
+        tree.neigh[1];
+    }
+    std::ostringstream out;
+    REQUIRE_THROWS_AS(tree.print(out), std::invalid_argument);
+    REQUIRE(out.str().empty());
+}
+
 TEST_CASE("Branch and TopologyTree metadata are optional by default", "[tree][branch]")
 {
     const xfac_quad::Branch branch;
@@ -270,10 +484,10 @@ TEST_CASE("Branch and TopologyTree metadata are optional by default", "[tree][br
     REQUIRE_FALSE(TopologyTree{42}.branches.has_value());
 }
 
-TEST_CASE("Tucker branches follow each variable's connected physical path", "[tree][branch][tucker]")
+TEST_CASE("Tucker branches follow each variable's contiguous grid-bit block", "[tree][branch][tucker]")
 {
     for (const auto& [dim, nBit] : std::vector<std::pair<int, int>>{
-             {1, 1}, {1, 4}, {2, 1}, {2, 4}, {3, 1}, {3, 4}, {4, 2}, {6, 3}}) {
+             {1, 1}, {1, 4}, {2, 1}, {2, 3}, {2, 4}, {3, 1}, {3, 4}, {4, 2}, {6, 3}}) {
         CAPTURE(dim, nBit);
         const auto tree = xfac_quad::makeTuckerTree(dim, nBit);
         REQUIRE(tree.branches.has_value());
@@ -285,14 +499,14 @@ TEST_CASE("Tucker branches follow each variable's connected physical path", "[tr
             REQUIRE(branch.nodes.size() == static_cast<std::size_t>(nBit));
             for (int bit = 0; bit < nBit; ++bit) {
                 const int node = branch.nodes.at(bit);
-                REQUIRE(node == variable + bit * dim);
+                REQUIRE(node == variable * nBit + bit);
                 REQUIRE(tree.nodes.count(node) == 1);
                 REQUIRE(covered.insert(node).second);
                 if (bit > 0)
                     REQUIRE(tree.neigh.at(branch.nodes.at(bit - 1)).to_int().count(node) == 1);
             }
             const int expected_attachment = dim == 1 ? -1
-                : dim == 2 ? (nBit - 1) * dim + (1 - variable)
+                : dim == 2 ? (2 - variable) * nBit - 1
                 : variable == 0 ? dim * nBit
                 : variable == dim - 1 ? dim * (nBit + 1) - 3
                 : dim * nBit + variable - 1;
