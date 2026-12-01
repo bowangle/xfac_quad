@@ -325,6 +325,8 @@ class TCI2_1D_Runner{
             return c.real();
     }
 
+    /// cond is an optional thread-safe predicate on grid coordinates. It filters
+    /// pivots, not function evaluations.
     void fit(
         const std::vector<Real>& additional_pivot,
         bool verbose = true,
@@ -332,7 +334,8 @@ class TCI2_1D_Runner{
         const std::string& file_prefix="",
         int nb_point_res=1000,
         const std::vector<Real>& E_discontinuity={},
-        std::function<Scalar(Real)> left_limit = {}
+        std::function<Scalar(Real)> left_limit = {},
+        std::function<bool(Real)> cond = {}
     ){
         auto log = [&](const std::string& msg) {
             if (logger) {
@@ -355,6 +358,14 @@ class TCI2_1D_Runner{
         id_additionnal_pivot.reserve(additional_pivot.size());
         for (const auto& E : additional_pivot)
             id_additionnal_pivot.push_back(grid.coord_to_id(E));
+
+        auto param = tci_param.toTensorCI2Param();
+        if (cond) {
+            param.cond = [this, cond = std::move(cond)](const std::vector<int>& id) {
+                return cond(grid.id_to_coord(id));
+            };
+            const auto first = has_pivot1 ? param.pivot1 : std::vector<int>(l_d.size(), 0);
+        }
 
         // ===================== printing parameter ======================
         {
@@ -433,7 +444,7 @@ class TCI2_1D_Runner{
         std::vector<int> local_dim(tci_param.nBit, 2);
 
         xfac_quad::TensorFunction<Scalar> TF_function(function_id, tci_param.useCachedFunction_xfac_lvl);
-        xfac_quad::TensorCI2<Scalar> tci(TF_function, local_dim, tci_param.toTensorCI2Param());
+        xfac_quad::TensorCI2<Scalar> tci(TF_function, local_dim, std::move(param));
 
         tci.addPivotsAllBonds(id_additionnal_pivot);
 
@@ -616,12 +627,15 @@ public:
         }
     }
 
+    /// cond is an optional thread-safe predicate on grid coordinates. It filters
+    /// pivots, not function evaluations.
     void fit(
         const std::vector<std::vector<Real>>& additional_pivot,
         bool verbose = true,
         bool do_save = false,
         const std::string& file_prefix="",
-        int nb_point_res=1000
+        int nb_point_res=1000,
+        std::function<bool(const std::vector<Real>&)> cond = {}
     )
     {
         if (nb_point_res <= 0)
@@ -652,6 +666,20 @@ public:
         id_additionnal_pivot.reserve(additional_pivot.size());
         for (const auto& point : additional_pivot)
             id_additionnal_pivot.push_back(mgrid.coord_to_id(point));
+
+        xfac_quad::TensorTreeCIParam<Scalar> param;
+        param.bondDim = tci_param.bondDim;
+        param.reltol = tci_param.reltol;
+        param.pivot1 = tci_param.pivot1;
+        param.fullPiv = tci_param.fullPiv;
+        param.nRookIter = tci_param.nRookIter;
+        param.useCachedFunction = tci_param.useCachedFunction_xfac_lvl;
+        if (cond) {
+            param.cond = [this, cond = std::move(cond)](const std::vector<int>& id) {
+                return cond(mgrid.id_to_coord(id));
+            };
+            const auto first = param.pivot1.empty() ? std::vector<int>(l_d.size(), 0) : param.pivot1;
+        }
 
         // ===================== printing parameter ======================
         {
@@ -694,18 +722,10 @@ public:
             }
         }
 
-        xfac_quad::TensorTreeCIParam<Scalar> param;
-        param.bondDim = tci_param.bondDim;
-        param.reltol = tci_param.reltol;
-        param.pivot1 = tci_param.pivot1;
-        param.fullPiv = tci_param.fullPiv;
-        param.nRookIter = tci_param.nRookIter;
-        param.useCachedFunction = tci_param.useCachedFunction_xfac_lvl;
-
         // ===================== actual computation ======================
 
         log("==========begin iteration===============");
-        xfac_quad::TensorTreeCI<Scalar> tci(function_id, tree, l_d, param);
+        xfac_quad::TensorTreeCI<Scalar> tci(function_id, tree, l_d, std::move(param));
         tci.addPivotsAllBonds(id_additionnal_pivot);
         for (int it = 0; it < tci_param.nb_iter; ++it) {
             tci.iterate(); // One full DFS sweep.
