@@ -35,7 +35,7 @@ branch 1 nodes:   [3, 4, 5], attachment 2
 
 This matches `qtgrid::MultQTGrid` when each variable has `nBit` bits.
 `TensorTree::eval(id)` selects `id[node]` at physical node `node`, and
-`TTCI_runner` passes the same vector to `grid.id_to_coord(id)`. Consequently,
+the coordinate-based `TTCI_runner` passes that vector to `grid.id_to_coord(id)`. Consequently,
 `tree.eval(grid.coord_to_id(coords))` needs no bit permutation. Node IDs and
 variable indices remain distinct: `branches[i].nodes[k]` identifies the node
 for bit `k` of variable `i`.
@@ -45,6 +45,25 @@ the original `xfac::grid::Quantics` in unfused mode. Remove old interleaved-to-g
 relabeling from callers of the updated builder. Loading a previously saved tree
 preserves its stored numbering and metadata; it does not migrate it to the new
 convention. Such trees retain their original bit-assignment requirements.
+
+## Sample grid IDs directly
+
+Use `from_id` when distinct grid IDs can round to the same physical coordinate.
+Both runners pass the original bits to the callback, with the same caching and
+call counters as the coordinate constructors:
+
+```cpp
+using namespace xfac_quad_runner;
+using Scalar = std::complex<double>;
+auto sample = [](const std::vector<int>& id) { return Scalar(1 + id[0]); };
+auto line = TCI2_1D_Runner<Scalar, util::i128>::from_id(grid, params, sample);
+auto tree_runner = TTCI_runner<Scalar, util::i128>::from_id(mgrid, tree, tree_params, sample);
+```
+
+Bits are least significant first within each axis. The callback must be pure
+and thread-safe. `fit()` still takes additional pivots and predicates in
+coordinate space; `params.pivot1` is an ID. The 1D ID runner rejects nonempty
+`E_discontinuity` because the metadata requires `f(b)` outside the half-open grid.
 
 ## Print a tree
 

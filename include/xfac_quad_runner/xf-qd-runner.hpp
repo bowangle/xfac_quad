@@ -30,12 +30,16 @@
 namespace xfac_quad_runner {
 
 template <typename Scalar, typename Sint>
-class TCI2_1D_Runner{
-    public:
-
+class TCI2_1D_Runner {
+public:
     using Real = typename Eigen::NumTraits<Scalar>::Real;
     using Complex = std::complex<Real>;
+    using IdFunction = std::function<Scalar(const std::vector<int>&)>;
 
+private:
+    const IdFunction id_callback;
+
+public:
     const qtgrid::QTGrid<Real, Sint> grid;
     const TCI2_1D_runner_param<Scalar> tci_param;
     std::function<Scalar(Real)> function_x;               // original function: Scalar(Real)
@@ -50,14 +54,33 @@ class TCI2_1D_Runner{
         TCI2_1D_runner_param<Scalar> tci_param_,
         std::function<Scalar(Real)> function_x_,
         std::shared_ptr<spdlog::logger> logger_ = nullptr
-    )
+    ) : TCI2_1D_Runner(std::move(grid_), std::move(tci_param_),
+                       std::move(function_x_), {}, std::move(logger_)) {}
+
+    /// Sample the original grid bits (least significant first), without a Real roundtrip.
+    static TCI2_1D_Runner from_id(
+        qtgrid::QTGrid<Real, Sint> grid_,
+        TCI2_1D_runner_param<Scalar> tci_param_,
+        IdFunction sample,
+        std::shared_ptr<spdlog::logger> logger_ = nullptr)
+    {
+        if (!sample) throw std::invalid_argument("TCI2_1D_Runner: empty ID callback");
+        return TCI2_1D_Runner(std::move(grid_), std::move(tci_param_),
+                              {}, std::move(sample), std::move(logger_));
+    }
+
+private:
+    TCI2_1D_Runner(
+        qtgrid::QTGrid<Real, Sint> grid_,
+        TCI2_1D_runner_param<Scalar> tci_param_,
+        std::function<Scalar(Real)> function_x_,
+        IdFunction sample,
+        std::shared_ptr<spdlog::logger> logger_)
     :
+        id_callback(std::move(sample)),
         grid(std::move(grid_)),
         tci_param(std::move(tci_param_)),
         function_x(std::move(function_x_)),
-        // Uses the members `grid` and `function_x`, which are declared above and
-        // therefore already initialised at this point. Never the constructor
-        // parameters: those die when the constructor returns.
         function_id(resolve_function(tci_param.do_cache_runner_lvl)),
         l_d(std::vector<int>(grid.get_nBits(), 2)),
         logger(std::move(logger_))
@@ -71,6 +94,7 @@ class TCI2_1D_Runner{
         }
     }
 
+public:
     // The cached/counting lambdas stored in `function_id` capture `this`, so a
     // copied or moved runner would hold callables pointing at the original.
     // (The std::atomic members already suppress these implicitly; spelling them
@@ -80,11 +104,15 @@ class TCI2_1D_Runner{
     TCI2_1D_Runner(TCI2_1D_Runner&&)                 = delete;
     TCI2_1D_Runner& operator=(TCI2_1D_Runner&&)      = delete;
 
-    /// Wrap the coordinate-space function as a function on grid indices.
-    /// Captures the grid *by value*, so the returned callable owns everything
-    /// it needs and does not depend on any caller's lifetime.
+    /// Count evaluations inside the cache, regardless of the callback's input type.
     std::function<Scalar(std::vector<int>)> func_to_grid()
     {
+        if (id_callback) {
+            return [this](const std::vector<int>& id) -> Scalar {
+                counter.fetch_add(1, std::memory_order_relaxed);
+                return id_callback(id);
+            };
+        }
         return [this, qt_grid = grid, f = function_x](const std::vector<int>& id) -> Scalar {
             counter.fetch_add(1, std::memory_order_relaxed);
             return f(qt_grid.id_to_coord(id));
@@ -413,6 +441,11 @@ class TCI2_1D_Runner{
         // ===================== optional parameter ======================
 
         if (!E_discontinuity.empty()){
+            // Metadata includes f(b), but the half-open grid has no ID for b.
+            if (id_callback) {
+                throw std::invalid_argument(
+                    "TCI2_1D_Runner::fit: discontinuity metadata requires a coordinate callback");
+            }
             Scalar f_a = function_x(grid.get_a());
             Scalar f_b = function_x(grid.get_b());
 
@@ -524,7 +557,12 @@ class TTCI_runner {
 public:
     using Real = typename Eigen::NumTraits<Scalar>::Real;
     using Complex = std::complex<Real>;
+    using IdFunction = std::function<Scalar(const std::vector<int>&)>;
 
+private:
+    const IdFunction id_callback;
+
+public:
     const qtgrid::MultQTGrid<Real, Sint> mgrid;
     const xfac_quad::TopologyTree tree;
     const ttci_runner_param<Scalar> tci_param;
@@ -541,8 +579,32 @@ public:
         ttci_runner_param<Scalar> tci_param_,
         std::function<Scalar(std::vector<Real>)> function_x_,
         std::shared_ptr<spdlog::logger> logger_ = nullptr
-    )
+    ) : TTCI_runner(std::move(mgrid_), std::move(tree_), std::move(tci_param_),
+                    std::move(function_x_), {}, std::move(logger_)) {}
+
+    /// Sample the original MultQTGrid ID, with one contiguous bit block per axis.
+    static TTCI_runner from_id(
+        qtgrid::MultQTGrid<Real, Sint> mgrid_,
+        xfac_quad::TopologyTree tree_,
+        ttci_runner_param<Scalar> tci_param_,
+        IdFunction sample,
+        std::shared_ptr<spdlog::logger> logger_ = nullptr)
+    {
+        if (!sample) throw std::invalid_argument("TTCI_runner: empty ID callback");
+        return TTCI_runner(std::move(mgrid_), std::move(tree_), std::move(tci_param_),
+                           {}, std::move(sample), std::move(logger_));
+    }
+
+private:
+    TTCI_runner(
+        qtgrid::MultQTGrid<Real, Sint> mgrid_,
+        xfac_quad::TopologyTree tree_,
+        ttci_runner_param<Scalar> tci_param_,
+        std::function<Scalar(std::vector<Real>)> function_x_,
+        IdFunction sample,
+        std::shared_ptr<spdlog::logger> logger_)
     :
+        id_callback(std::move(sample)),
         mgrid(std::move(mgrid_)),
         tree(std::move(tree_)),
         tci_param(std::move(tci_param_)),
@@ -561,8 +623,15 @@ public:
         }
     }
 
+public:
     std::function<Scalar(std::vector<int>)> func_to_grid()
     {
+        if (id_callback) {
+            return [this](const std::vector<int>& id) -> Scalar {
+                counter.fetch_add(1, std::memory_order_relaxed);
+                return id_callback(id);
+            };
+        }
         return [this, qt_grid = mgrid, f = function_x](const std::vector<int>& id) -> Scalar {
             counter.fetch_add(1, std::memory_order_relaxed);
             return f(qt_grid.id_to_coord(id));
