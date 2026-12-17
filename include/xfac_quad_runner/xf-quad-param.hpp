@@ -43,6 +43,14 @@ namespace xf_qd_detail {
             "TCI2_1D_runner_param: invalid cache level '" + name + "'");
     }
 
+    // nlohmann::json::get<int>() silently narrows floats and wide integers.
+    inline int nonnegative_int(const nlohmann::json& j, const char* key) {
+        const auto& value = j.at(key);
+        if (!value.is_number_integer() || value < 0 || value > std::numeric_limits<int>::max())
+            throw std::invalid_argument(std::string("Invalid nonnegative integer: ") + key);
+        return value.get<int>();
+    }
+
     template<class Real>
     std::string real_to_string(const Real& value) {
         std::ostringstream os;
@@ -277,12 +285,12 @@ private:
         }
 
         return {
-            j.at("nBit").get<int>(),
-            j.at("nb_iter").get<int>(),
-            j.at("bondDim").get<int>(),
+            xf_qd_detail::nonnegative_int(j, "nBit"),
+            xf_qd_detail::nonnegative_int(j, "nb_iter"),
+            xf_qd_detail::nonnegative_int(j, "bondDim"),
             std::move(loaded_reltol),
             j.at("fullPiv").get<bool>(),
-            j.at("nRookIter").get<int>(),
+            xf_qd_detail::nonnegative_int(j, "nRookIter"),
             xf_qd_detail::cache_from_name(j.at("cache").get<std::string>())
         };
     }
@@ -419,11 +427,11 @@ private:
         }
 
         return {
-            j.at("nb_iter").get<int>(),
-            j.at("bondDim").get<int>(),
+            xf_qd_detail::nonnegative_int(j, "nb_iter"),
+            xf_qd_detail::nonnegative_int(j, "bondDim"),
             std::move(loaded_reltol),
             j.at("fullPiv").get<bool>(),
-            j.at("nRookIter").get<int>(),
+            xf_qd_detail::nonnegative_int(j, "nRookIter"),
             xf_qd_detail::cache_from_name(j.at("cache").get<std::string>())
         };
     }

@@ -46,6 +46,48 @@ relabeling from callers of the updated builder. Loading a previously saved tree
 preserves its stored numbering and metadata; it does not migrate it to the new
 convention. Such trees retain their original bit-assignment requirements.
 
+## Control a fit one iteration at a time
+
+`TCI2_1D_Runner` and `TTCI_runner` own the active cross interpolation. Use
+`fit()` for a complete run, or separate initialization, iteration and output:
+
+```cpp
+#include <xfac_quad_runner/xf-qd-runner.hpp>
+
+using namespace xfac_quad_runner;
+TCI2_1D_Runner<double, long long> runner(
+    {0.0, 1.0, 20}, {20, 10, 64}, [](double x) { return 1.0 + x * x; });
+
+runner.prepare();
+auto& ci = runner.tci();             // reference, not a copy
+runner.iterate(2);                   // two iterations with runner logging
+const auto report = runner.finalize("checkpoint", false, 128);
+
+ci.param.bondDim = 128;              // change the live algorithm
+for (int i = 0; i < 8 && !ci.isDone(); ++i)
+    ci.iterate();                     // direct access, no runner logging
+ci.makeCanonical();
+runner.finalize("result", true, 1000);
+```
+
+- `prepare(additional_pivots, cond, verbose)` initializes a fresh CI. The
+  optional coordinate predicate filters pivots, not function evaluations.
+  The grid must have at least two bits in total. Keep callbacks thread-safe;
+  anything captured by reference must outlive its use by the CI.
+- `tci()` returns the live `TensorCI2` or `TensorTreeCI`. Calling it, `iterate()`
+  or `finalize()` before preparation throws `std::logic_error`. One iteration
+  is a half sweep for the train and a full DFS sweep for the tree. `isDone()`
+  and `makeCanonical()` in the example are specific to `TensorCI2`.
+- `finalize(prefix, do_save, nb_point_res)` always writes `prefix.tt` and
+  returns the error report. `do_save=true` also writes the grid and error
+  samples. In 1D, pass discontinuity positions and an optional left-limit
+  callback after the sample count to write endpoint and discontinuity metadata.
+  A snapshot does not discard the CI, so iteration can continue afterwards.
+- A successful new `prepare()` or `fit()` replaces the CI and invalidates
+  previous references. The internal xfac cache belongs to the CI; the runner
+  cache and call counters belong to the runner. `fit()` still runs `nb_iter`
+  iterations and leaves the result accessible via `tci()`.
+
 ## Sample grid IDs directly
 
 Use `from_id` when distinct grid IDs can round to the same physical coordinate.

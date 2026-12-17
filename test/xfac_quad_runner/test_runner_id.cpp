@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cassert>
 #include <filesystem>
+#include <fstream>
+#include <utility>
 
 using namespace xfac_quad_runner;
 using Scalar = std::complex<double>;
@@ -47,8 +49,114 @@ std::vector<Sint> error_samples(int width, int count)
     return indices;
 }
 
+template<class Error, class F>
+void expect_throw(F&& call)
+{
+    try { call(); }
+    catch (const Error&) { return; }
+    assert(false);
+}
+
+// Exercise the same lifecycle for both algorithms, including direct iteration.
+template<class Runner>
+void check_session(Runner& runner, const std::string& prefix)
+{
+    auto snapshot = [&] {
+        std::ifstream file(prefix + ".tt", std::ios::binary);
+        assert(file);
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    expect_throw<std::logic_error>([&] { runner.tci(); });
+    expect_throw<std::logic_error>([&] { runner.iterate(); });
+    expect_throw<std::logic_error>([&] { runner.finalize(prefix); });
+    auto& ci = runner.prepare({}, [](const auto&) { return true; }, false);
+    assert(&ci == &std::as_const(runner).tci());
+    assert(ci.param.cond);
+    const auto start = ci.cIter;
+    runner.iterate();
+    assert(ci.cIter == start + 1);
+    const auto error = runner.finalize(prefix, false, 8);
+    assert(error.abs_abs_max < 1e-12);
+    assert(&ci == &runner.tci() && ci.cIter == start + 1);
+    ci.iterate();
+    runner.finalize(prefix, false, 8);
+    assert(ci.cIter == start + 2);
+    const auto staged = snapshot();
+    assert(!staged.empty());
+    expect_throw<std::invalid_argument>([&] { runner.finalize(prefix, false, 0); });
+    expect_throw<std::invalid_argument>([&] { runner.iterate(-1); });
+    expect_throw<std::invalid_argument>([&] {
+        runner.prepare({}, [](const auto&) { return false; }, false);
+    });
+    assert(&ci == &runner.tci());
+    expect_throw<std::runtime_error>([&] { runner.finalize(prefix + ".tt/invalid", false, 4); });
+    runner.fit({}, false, false, prefix, 8);
+    assert(!runner.tci().param.cond && snapshot() == staged);
+    runner.tci().param.bondDim = 3;
+    runner.iterate(2);
+    assert(runner.tci().param.bondDim == 3 && runner.tci().cIter == start + 4);
+    std::filesystem::remove(prefix + ".tt");
+}
+
+void check_metadata_reuse()
+{
+    const std::string prefix = "session_metadata";
+    const auto path = prefix + "_f_values.json";
+    Runner1D runner({0, 1, 4}, {4, 2, 4, {.fullPiv = true}},
+                    [](double x) { return Scalar(x < 0.5 ? 2 : 5); });
+    runner.prepare({}, {}, false);
+    runner.iterate(2);
+    runner.finalize(prefix, false, 8, {0.5}, [](double) { return Scalar(2); });
+    const auto [endpoint, points, values] = load_fvalues_from_json<Scalar>(path);
+    assert(endpoint == Scalar(5) && points == std::vector<double>{0.5});
+    assert(values == std::vector<Scalar>{Scalar(2)});
+    assert(std::abs(runner.tci().tt.eval(runner.grid.coord_to_id(0.5)) - Scalar(5)) < 1e-12);
+    expect_throw<std::invalid_argument>([&] { runner.finalize(prefix, false, 0); });
+    assert(std::filesystem::exists(path));
+    runner.finalize(prefix, false, 8);
+    assert(!std::filesystem::exists(path));
+    std::filesystem::remove(prefix + ".tt");
+}
+
+void check_sessions()
+{
+    qtgrid::QTGrid<double, util::i128> line(0, 1, 4);
+    qtgrid::MultQTGrid<double, util::i128> plane({0, 0}, {1, 1}, {2, 2});
+    auto tree = xfac_quad::makeTuckerTree(2, 2);
+    for (auto cache : {CacheLevel::none, CacheLevel::runner, CacheLevel::xfac}) {
+        TCI2_1D_runner_param<Scalar> p(4, 2, 4, {.fullPiv = true, .cache = cache});
+        ttci_runner_param<Scalar> mp(2, 4, {.fullPiv = true, .cache = cache});
+        Runner1D one(line, p, [](double x) { return Scalar(1 + x); });
+        auto two = RunnerND::from_id(plane, tree, mp, [](const Id& id) { return Scalar(1 + id[0]); });
+        check_session(one, "session_line");
+        check_session(two, "session_tree");
+        one.tci().makeCanonical();
+        assert(std::abs(one.tci().tt.eval({1, 0, 0, 0}) - Scalar(1.0625)) < 1e-12);
+        one.prepare({0.25}, {}, false);
+        assert(one.tci().param.bondDim == 4);
+        two.prepare({{0.25, 0.5}}, {}, false);
+        assert(two.tci().param.bondDim == 4);
+
+        // A zero-valued first pivot fails validation before parallel sampling.
+        Runner1D bad(line, p, [](double x) { return Scalar(x); });
+        expect_throw<std::invalid_argument>([&] { bad.prepare(); });
+        expect_throw<std::logic_error>([&] { bad.tci(); });
+    }
+    for (int n : {0, 1}) {
+        expect_throw<std::invalid_argument>([&] {
+            Runner1D bad({0, 1, n}, {n, 2, 4}, [](double) { return Scalar(1); });
+        });
+    }
+    expect_throw<std::invalid_argument>([&] {
+        RunnerND bad({{0}, {1}, {1}}, xfac_quad::makeTuckerTree(1, 1), {2, 4},
+                     [](auto) { return Scalar(1); });
+    });
+}
+
 int main()
 {
+    check_sessions();
+    check_metadata_reuse();
     assert(error_samples<long long>(2, 1) == std::vector<long long>{0});
     assert(error_samples<long long>(2, 5) == std::vector<long long>({0, 1, 2, 2, 3}));
 

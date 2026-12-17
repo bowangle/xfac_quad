@@ -118,9 +118,60 @@ void test_ttci_roundtrip(const std::string& type_label)
           ctx, "runner cache flag roundtrips exactly");
 }
 
+template<class Settings>
+void check_invalid_numbers(const Settings& settings, const std::string& path)
+{
+    settings.save(path);
+    const auto valid = nlohmann::json::parse(std::ifstream(path));
+    for (const char* name : {"nBit", "nb_iter", "bondDim", "nRookIter"}) {
+        if (!valid.contains(name)) continue;
+        for (const auto& bad : nlohmann::json::array({-1, 3.75, 4294967304LL, 1e100, true, "2"})) {
+            auto input = valid;
+            input[name] = bad;
+            std::ofstream(path) << input;
+            try {
+                Settings loaded(path);
+                check(false, name, "invalid JSON integer accepted: " + bad.dump());
+            } catch (const std::invalid_argument&) {}
+        }
+    }
+    std::filesystem::remove(path);
+}
+
+template<class Real>
+void check_zero_reference()
+{
+    const Real inf = std::numeric_limits<Real>::infinity();
+    const Real rel = xf_qd_detail::relative_error(Real(1), Real(0));
+    Real mean, min, max;
+    compute_stats(std::vector<Real>{Real(0), rel}, mean, min, max);
+    check(rel == inf && mean == inf && max == inf && min == Real(0), "relative error",
+          "a nonzero error at zero reference must remain visible");
+    check(xf_qd_detail::relative_error(Real(0), Real(0)) == Real(0), "relative error", "zero match");
+}
+
 int main()
 {
     std::filesystem::create_directories("test/xfac_quad_runner/output_param");
+    const std::string path = "test/xfac_quad_runner/output_param/edge.json";
+    check_invalid_numbers(TCI2_1D_runner_param<double>(4, 2, 4), path);
+    check_invalid_numbers(ttci_runner_param<double>(2, 4), path);
+    check_zero_reference<double>();
+    check_zero_reference<dd_128>();
+    check_zero_reference<float128>();
+
+    using Complex = std::complex<double>;
+    TCI2_1D_Runner<Complex, long long>::save_to_json(path, {2, -0.0}, {}, {});
+    const auto endpoint = std::get<0>(load_fvalues_from_json<Complex>(path));
+    check(endpoint.real() == 2 && std::signbit(endpoint.imag()), "metadata", "signed zero roundtrip");
+    check(parse_complex_str<Complex>("(2e+00+-0e+00j)") == Complex(2), "metadata", "legacy signed zero");
+    std::filesystem::remove(path);
+    for (const char* text : {"", "()", "j", "(j)"}) {
+        try {
+            parse_complex_str<Complex>(text);
+            check(false, "metadata", "empty complex string accepted");
+        } catch (const std::runtime_error&) {}
+    }
 
     test_roundtrip<double>("double");
     test_roundtrip<dd_128>("dd_128");

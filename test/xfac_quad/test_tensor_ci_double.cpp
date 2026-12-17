@@ -1,5 +1,6 @@
 #define CATCH_CONFIG_MAIN
 #include <catch2/catch.hpp>
+#include <atomic>
 #include <iostream>
 #include <iomanip>
 #include <cmath>
@@ -37,6 +38,36 @@ bool check_lt(std::string const& expr, A const& val, B const& tol) {
         return false;
     }
     return true;
+}
+
+TEST_CASE("TensorFunction evaluates repeated batch IDs once", "[cache]")
+{
+    const bool concatenate = GENERATE(true, false);
+    std::atomic<int> calls{0};
+    TensorFunction<double> f([&](const std::vector<int>& id) {
+        ++calls;
+        return 7.0 + 2 * id[0] + id[1];
+    }, true, concatenate);
+    const std::vector<MultiIndex> rows = concatenate
+        ? std::vector<MultiIndex>{{0}, {1}, {0}}
+        : std::vector<MultiIndex>{{0, 0}, {1, 0}, {0, 0}};
+    const std::vector<MultiIndex> cols = concatenate
+        ? std::vector<MultiIndex>{{1}, {1}, {0}, {1}}
+        : std::vector<MultiIndex>{{0, 1}, {0, 1}, {0, 0}, {0, 1}};
+
+    // Both positions refer to the same cold entry. Later batches mix this
+    // warm entry with duplicate new IDs, then read entirely from the cache.
+    const auto first = f.eval({rows[0], rows[0]}, {cols[0]});
+    REQUIRE(first(0, 0) == 8.0);
+    REQUIRE(first(1, 0) == 8.0);
+    REQUIRE(calls.load() == 1);
+    for (int pass = 0; pass < 2; ++pass) {
+        const auto values = f.eval(rows, cols);
+        for (size_t i = 0; i < rows.size(); ++i)
+            for (size_t j = 0; j < cols.size(); ++j)
+                REQUIRE(values(i, j) == 7.0 + 2 * rows[i].front() + cols[j].back());
+        REQUIRE(calls.load() == 4);
+    }
 }
 
 // ============================================================

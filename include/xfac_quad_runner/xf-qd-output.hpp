@@ -17,6 +17,26 @@
 
 namespace xfac_quad_runner {
 
+namespace xf_qd_detail {
+    inline void check_sample_count(int n) {
+        if (n <= 0) throw std::invalid_argument("nb_point_res must be positive");
+    }
+
+    inline void close_output(std::ofstream& file, const std::string& path) {
+        file.close();
+        if (!file) throw std::runtime_error("Failed to write '" + path + "'");
+    }
+
+    // At a zero reference, only an exact match has zero relative error.
+    template<class Real>
+    Real relative_error(Real delta, Real norm) {
+        if (norm != Real(0)) return delta / norm;
+        if (delta == Real(0)) return Real(0);
+        const Real inf = std::numeric_limits<Real>::infinity();
+        return delta < Real(0) ? -inf : inf;
+    }
+} // namespace xf_qd_detail
+
 // Linespace
 template <typename Scalar>
 std::vector<Scalar> linspace(Scalar a, Scalar b, int N)
@@ -60,7 +80,8 @@ void compute_stats(
     {
         Real ax = abs(x);
 
-        sum += ax;
+        // Avoid arithmetic on infinity in double-double precision.
+        if (ax != std::numeric_limits<Real>::infinity()) sum += ax;
 
         if (ax < min_abs) min_abs = ax;
         if (ax > max_abs) max_abs = ax;
@@ -73,7 +94,7 @@ void compute_stats(
         : std::numeric_limits<Real>::quiet_NaN();
 
     // cast back to Scalar (important if Scalar is complex)
-    mean = Scalar(mean_abs);
+    mean = max_abs == std::numeric_limits<Real>::infinity() ? max_abs : mean_abs;
     min  = Scalar(min_abs);
     max  = Scalar(max_abs);
 }
@@ -147,6 +168,7 @@ void save_TTErrorOnGrid(const TTErrorOnGrid<Scalar>& e,
     write_vec("l_point",  e.l_point);
     write_cvec("l_ref", e.l_ref);
     write_cvec("l_tt",  e.l_tt);
+    xf_qd_detail::close_output(file, filename);
 }
 
 template <typename Scalar>
@@ -190,6 +212,7 @@ TTErrorOnGrid<Scalar> error_TT_on_grid_point(
 {
     using Complex = std::complex<Scalar>;
 
+    xf_qd_detail::check_sample_count(nb_point);
     TTErrorOnGrid<Scalar> out;
     out.real_abs.resize(nb_point);
     out.real_rel.resize(nb_point);
@@ -225,19 +248,9 @@ TTErrorOnGrid<Scalar> error_TT_on_grid_point(
         out.imag_abs[i] = diff.imag();
         out.abs_abs[i]  = abs_diff;
 
-        // relative
-        if (ref_norm != Scalar(0))
-        {
-            out.real_rel[i] = diff.real() / ref_norm;
-            out.imag_rel[i] = diff.imag() / ref_norm;
-            out.abs_rel[i]  = abs_diff / ref_norm;
-        }
-        else
-        {
-            out.real_rel[i] = 0;
-            out.imag_rel[i] = 0;
-            out.abs_rel[i]  = 0;
-        }
+        out.real_rel[i] = xf_qd_detail::relative_error(diff.real(), ref_norm);
+        out.imag_rel[i] = xf_qd_detail::relative_error(diff.imag(), ref_norm);
+        out.abs_rel[i]  = xf_qd_detail::relative_error(abs_diff, ref_norm);
 
         k += stride;
         carry += remainder;
@@ -306,8 +319,7 @@ void save_TTreeErrorOnGrid(const TTreeErrorOnGrid<Scalar>& e,
     for (const auto& value : e.l_tt)
         file << '(' << value.real() << ',' << value.imag() << ") ";
     file << "\n";
-    if (!file)
-        throw std::runtime_error("save_TTreeErrorOnGrid: failed to write file");
+    xf_qd_detail::close_output(file, filename);
 }
 
 template <typename Scalar>
@@ -344,8 +356,7 @@ TTreeErrorOnGrid<typename Eigen::NumTraits<Scalar>::Real> error_TTree_on_grid_po
 {
     using Real = typename Eigen::NumTraits<Scalar>::Real;
     using Complex = std::complex<Real>;
-    if (nb_point <= 0)
-        throw std::invalid_argument("error_TTree_on_grid_point: nb_point must be positive");
+    xf_qd_detail::check_sample_count(nb_point);
 
     TTreeErrorOnGrid<Real> out;
     out.real_abs.resize(nb_point);
@@ -412,15 +423,9 @@ TTreeErrorOnGrid<typename Eigen::NumTraits<Scalar>::Real> error_TTree_on_grid_po
         out.real_abs[i] = diff.real();
         out.imag_abs[i] = diff.imag();
         out.abs_abs[i] = abs(diff);
-        if (ref_norm != Real(0)) {
-            out.real_rel[i] = diff.real() / ref_norm;
-            out.imag_rel[i] = diff.imag() / ref_norm;
-            out.abs_rel[i] = out.abs_abs[i] / ref_norm;
-        } else {
-            out.real_rel[i] = Real(0);
-            out.imag_rel[i] = Real(0);
-            out.abs_rel[i] = Real(0);
-        }
+        out.real_rel[i] = xf_qd_detail::relative_error(diff.real(), ref_norm);
+        out.imag_rel[i] = xf_qd_detail::relative_error(diff.imag(), ref_norm);
+        out.abs_rel[i] = xf_qd_detail::relative_error(out.abs_abs[i], ref_norm);
     }
     out.compute_summary();
     return out;
