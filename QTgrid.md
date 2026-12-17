@@ -131,14 +131,16 @@ Both operations use the stored step rather than recomputing it from a rounded en
 
 ## JSON persistence
 
-`save_json(base)` writes two files. Load either one by passing its full filename to the corresponding grid constructor with the original template types.
+`save_json(base)` writes two files. Load either one by passing its full filename to the corresponding grid constructor. When changing scalar precision, prefer the `_E.json` file.
 
 | Grid | Numeric fields for compatibility | Decimal text fields |
 | --- | --- | --- |
 | `QTGrid` | `<base>_grid.json` | `<base>_grid_E.json` |
 | `MultQTGrid` | `<base>_multgrid.json` | `<base>_multgrid_E.json` |
 
-Both grids store `a`, `b` and `nBits`. The multidimensional loader reconstructs the axes, offsets and cell volume from these arrays. A 1D grid also saves `dx`, `k_offset` and `x_ref` so padding and reference placement survive a roundtrip. Legacy 1D files may omit `dx` or the reference pair; supplying only one member of the pair is invalid.
+Both loaders compute `dx = (b - a) / 2^nBits` from the loaded bounds in the destination precision. The 1D writer still includes `dx` for compatibility, but the loader ignores it. After high-bit padding, rounding of the saved upper bound can make the recomputed spacing differ slightly from the in-memory step.
+
+A 1D grid also saves `k_offset` and `x_ref` to preserve reference placement. Legacy files may omit both; supplying only one is invalid. The multidimensional loader reconstructs the axes, offsets and cell volume from the saved arrays.
 
 `k_offset` is written as decimal text to preserve 128-bit integers. Both files store the high and low components of `dd_128` in `dd128_exact`. For `float128`, the numeric file includes `float128_exact`; the `_E` file already contains decimal strings. The loader prefers the matching exact representation when available.
 

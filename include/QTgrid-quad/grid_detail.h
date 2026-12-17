@@ -126,7 +126,6 @@ struct GridAxis {
     struct Options {
         Sint offset = 0;
         std::optional<Scalar> reference{};
-        std::optional<Scalar> saved_dx{};
         int dimension = -1;
     };
 
@@ -144,7 +143,6 @@ struct GridAxis {
                                         + std::to_string(max_index_bits<Sint>) + "]");
         N = Sint(1) << nBits;
         dx = checked_spacing(interval, nBits);
-        if (opts.saved_dx) restore_spacing(*opts.saved_dx, interval);
 
         if (!opts.reference && k_offset != 0) {
             // Subtract the midpoint as an integer to preserve offsets like 2^74 + 1.
@@ -246,18 +244,6 @@ private:
         ++nBits;
         N *= 2;
         warn_if_risky();
-    }
-
-    void restore_spacing(const Scalar& saved, const Scalar& interval) {
-        // Padding rounds b = a + N*dx. Allow endpoint rounding in the saved step.
-        using std::abs;
-        const Scalar scale = std::max({abs(a), abs(b), interval});
-        const Scalar tolerance = std::max(
-            power_of_two(scale, 2 - std::numeric_limits<Scalar>::digits - nBits),
-            Scalar(std::numeric_limits<Scalar>::denorm_min()));
-        if (!is_finite(saved) || !(saved > Scalar(0)) || abs(saved - dx) > tolerance)
-            throw std::runtime_error("Invalid or inconsistent dx in grid JSON");
-        dx = saved;
     }
 
     void warn_if_risky() const {

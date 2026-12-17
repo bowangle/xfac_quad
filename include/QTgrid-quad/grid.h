@@ -80,9 +80,8 @@ private:
         const auto& fields = serialization::scalar_fields<Scalar>(data);
         auto read = [&](const char* key) { return serialization::decode_scalar<Scalar>(fields.at(key)); };
 
-        // Older files may omit the spacing, or the reference pair as well.
+        // Derive dx from the bounds in the reader's precision, not the writer's.
         typename Axis::Options opts;
-        if (data.contains("dx")) opts.saved_dx = read("dx");
         if (data.contains("k_offset") != data.contains("x_ref"))
             throw std::runtime_error("Grid JSON requires both k_offset and x_ref");
         if (data.contains("k_offset")) {

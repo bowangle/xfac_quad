@@ -445,6 +445,26 @@ void test_reference_json_roundtrip() {
 }
 
 template <typename Scalar>
+void check_loaded_spacing(const std::string& path) {
+    const QTGrid<Scalar, util::i128> grid(path);
+    assert(grid.get_nBits() == 10);
+    assert(grid.get_dx() == (grid.get_b() - grid.get_a()) / Scalar(1024));
+    assert(grid.delta_volume() == grid.get_dx());
+}
+
+template <typename Scalar>
+void test_cross_precision_json() {
+    // The writer's rounded step need not match subtraction in the reader's precision.
+    const std::string base = "grid_cross_precision";
+    QTGrid<Scalar, long long>(Scalar(0.1), Scalar(1), 10).save_json(base);
+    for (const char* suffix : {"_grid.json", "_grid_E.json"}) {
+        check_loaded_spacing<double>(base + suffix);
+        check_loaded_spacing<dd_128>(base + suffix);
+        check_loaded_spacing<float128>(base + suffix);
+    }
+}
+
+template <typename Scalar>
 void test_padded_json_roundtrip() {
     using Grid = QTGrid<Scalar, long long>;
     const std::string base = "grid_padded_test";
@@ -456,15 +476,18 @@ void test_padded_json_roundtrip() {
         grid.save_json(base);
         for (const char* suffix : {"_grid.json", "_grid_E.json"}) {
             Grid loaded(base + suffix);
-            assert(loaded.get_dx() == step);
+            // High-bit padding may round b. Reload uses the stored bounds.
+            const Scalar expected_step = (grid.get_b() - grid.get_a()) / Scalar(16);
+            assert(loaded.get_dx() == expected_step);
+            assert(loaded.get_k_offset() == grid.get_k_offset());
             assert(loaded.get_x_ref() == grid.get_x_ref());
             for (int k = 0; k < 16; ++k) {
                 std::vector<int> bits(4);
                 for (int i = 0; i < 4; ++i) bits[i] = (k >> i) & 1;
-                assert(loaded.id_to_coord(bits) == grid.id_to_coord(bits));
+                assert(loaded.id_to_coord(bits) == grid.get_x_ref() + Scalar(k - 2) * expected_step);
             }
             loaded.update_padding_1l_bit();
-            assert(loaded.get_dx() == step / Scalar(2));
+            assert(loaded.get_dx() == expected_step / Scalar(2));
         }
     }
 }
@@ -477,7 +500,8 @@ void test_repeated_padding_json() {
     assert(grid.get_b() == grid.get_a() + std::ldexp(step, grid.get_nBits()));
     grid.save_json("grid_repeated_padding");
     GridD_LL loaded("grid_repeated_padding_grid_E.json");
-    assert(loaded.get_dx() == step && loaded.get_b() == grid.get_b());
+    assert(loaded.get_a() == grid.get_a() && loaded.get_b() == grid.get_b());
+    assert(loaded.get_dx() == std::ldexp(grid.get_b() - grid.get_a(), -grid.get_nBits()));
 }
 
 void test_json_bit_width() {
@@ -508,11 +532,10 @@ void test_reference_json_compatibility() {
     std::ofstream(path) << j;
     const GridD_LL old_reference(path);
     assert(old_reference.get_dx() == 0.5 && old_reference.get_k_offset() == 4);
-    for (const char* invalid : {"0", "-0.5", "1", "0.5junk"}) {
-        j["dx"] = invalid;
-        std::ofstream(path) << j;
-        expect_throw<std::runtime_error>([&] { GridD_LL bad(path); });
-    }
+    // A stale saved step must neither override the bounds nor prevent loading.
+    j["dx"] = "1";
+    std::ofstream(path) << j;
+    assert(GridD_LL(path).get_dx() == 0.5);
     j.erase("dx");
     j["x_ref"] = "0junk";
     std::ofstream(path) << j;
@@ -608,6 +631,9 @@ int main() {
     test_reference_json_roundtrip<double>();
     test_reference_json_roundtrip<float128>();
     test_reference_json_roundtrip<dd_128>();
+    test_cross_precision_json<double>();
+    test_cross_precision_json<dd_128>();
+    test_cross_precision_json<float128>();
     test_padded_json_roundtrip<double>();
     test_padded_json_roundtrip<float128>();
     test_padded_json_roundtrip<dd_128>();
