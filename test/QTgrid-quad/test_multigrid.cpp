@@ -43,18 +43,22 @@ void test_one_multigrid_roundtrip(const char* name, std::vector<int> nBits) {
 
     std::cout << std::scientific << std::setprecision(std::numeric_limits<Scalar>::max_digits10);
     std::cout << "a=[";
-    for (int i = 0; i < dim; ++i) { if (i > 0) std::cout << ","; std::cout << g.get_a()[i]; }
+    for (int i = 0; i < dim; ++i) { if (i > 0) std::cout << ","; std::cout << g.get_axis(i).a; }
     std::cout << "]\n";
     std::cout << "b=[";
-    for (int i = 0; i < dim; ++i) { if (i > 0) std::cout << ","; std::cout << g.get_b()[i]; }
+    for (int i = 0; i < dim; ++i) { if (i > 0) std::cout << ","; std::cout << g.get_axis(i).b; }
     std::cout << "]\n";
     std::cout << "N=[";
-    for (int i = 0; i < dim; ++i) { if (i > 0) std::cout << ","; std::cout << g.get_N()[i]; }
+    for (int i = 0; i < dim; ++i) { if (i > 0) std::cout << ","; std::cout << g.get_axis(i).N; }
     std::cout << "]\n";
     std::cout << "tensorLen=" << g.get_tensorLen() << "\n";
 
     auto bits = g.coord_to_id(x);
     auto x2 = g.id_to_coord(bits);
+    const auto indices = g.coord_to_index(x);
+    assert(g.index_to_id(indices) == bits);
+    assert(g.id_to_index(bits) == indices);
+    assert(g.index_to_coord(indices) == x2);
 
     auto bits_2 = g.coord_to_id(x2);
     auto x3 = g.id_to_coord(bits_2);
@@ -77,6 +81,18 @@ void test_one_multigrid_roundtrip(const char* name, std::vector<int> nBits) {
 
 
 void test_multigrid_roundtrip() {
+    // Each axis uses its own LSB-first slice, including zero-bit axes.
+    const MultGridD_LL grid({0, 5, -4}, {4, 6, 4}, {2, 0, 3});
+    const std::vector<long long> indices{2, 0, 3};
+    const std::vector<int> bits{0, 1, 1, 1, 0};
+    const std::vector<double> xs{2, 5, -1};
+    assert(grid.index_to_id(indices) == bits);
+    assert(grid.id_to_index(bits) == indices);
+    assert(grid.index_to_coord(indices) == xs);
+    assert(grid.coord_to_index(xs) == indices);
+    assert(grid.coord_to_id(xs) == bits);
+    assert(grid.id_to_coord(bits) == xs);
+
     // dim=1 (should behave like QTGrid)
     test_one_multigrid_roundtrip<MultGridD_LL>("MultGridD_LL", {8});
     test_one_multigrid_roundtrip<MultGridD_QI>("MultGridD_QI", {8});
@@ -142,8 +158,18 @@ void test_multigrid() {
 
     assert(grid.get_dim() == 2);
     assert(grid.get_tensorLen() == 25);
-    assert(grid.get_N()[0] == (Sint(1) << 15));
-    assert(grid.get_N()[1] == (Sint(1) << 10));
+    assert(grid.get_a() == a && grid.get_b() == b && grid.get_nBits() == nBits);
+    const auto counts = grid.get_N();
+    const auto steps = grid.get_dx();
+    for (int i = 0; i < grid.get_dim(); ++i) {
+        const QTGrid<Scalar, Sint> single(a[i], b[i], nBits[i]);
+        const auto& axis = grid.get_axis(i);
+        assert(axis.a == single.get_a() && axis.b == single.get_b());
+        assert(axis.nBits == single.get_nBits() && axis.N == single.get_N());
+        assert(axis.dx == single.get_dx() && steps[i] == axis.dx && counts[i] == axis.N);
+        assert(axis.k_offset == single.get_k_offset() && axis.x_ref == single.get_x_ref());
+        assert(qtgrid_detail::index_to_coord(Sint(3), axis) == single.index_to_coord(3));
+    }
 }
 
 
@@ -174,19 +200,13 @@ void test_save_load_roundtrip_multigrid() {
     std::cout << "dim: " << grid.get_dim() << " vs " << grid2.get_dim() << "\n";
 
     for (int i = 0; i < grid.get_dim(); ++i) {
-        std::cout << "a[" << i << "]: " << grid.get_a()[i] << " vs " << grid2.get_a()[i] << "\n";
-        std::cout << "b[" << i << "]: " << grid.get_b()[i] << " vs " << grid2.get_b()[i] << "\n";
-        std::cout << "nBits[" << i << "]: " << grid.get_nBits()[i] << " vs " << grid2.get_nBits()[i] << "\n";
-        std::cout << "N[" << i << "]: " << grid.get_N()[i] << " vs " << grid2.get_N()[i] << "\n";
-
-        assert(almost_equal(grid.get_a()[i], grid2.get_a()[i]));
-        assert(almost_equal(grid.get_b()[i], grid2.get_b()[i]));
-        assert(grid.get_nBits()[i] == grid2.get_nBits()[i]);
-        assert(grid2.get_N()[i] == (Sint(1) << grid2.get_nBits()[i]));
-
-        Scalar dx1 = (grid.get_b()[i] - grid.get_a()[i]) / Scalar(grid.get_N()[i]);
-        Scalar dx2 = (grid2.get_b()[i] - grid2.get_a()[i]) / Scalar(grid2.get_N()[i]);
-        assert(almost_equal(dx1, dx2));
+        const auto& original = grid.get_axis(i);
+        const auto& loaded = grid2.get_axis(i);
+        assert(almost_equal(original.a, loaded.a));
+        assert(almost_equal(original.b, loaded.b));
+        assert(original.nBits == loaded.nBits);
+        assert(loaded.N == (Sint(1) << loaded.nBits));
+        assert(almost_equal(original.dx, loaded.dx));
     }
 
     // roundtrip a point through both grids

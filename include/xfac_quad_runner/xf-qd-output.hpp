@@ -386,8 +386,8 @@ TTreeErrorOnGrid<typename Eigen::NumTraits<Scalar>::Real> error_TTree_on_grid_po
             std::vector<Real> point(grid.get_dim());
             for (int axis = 0; axis < grid.get_dim(); axis++) {
                 const Real u = radical_inverse(i + 1, bases[axis]);
-                point[axis] = grid.get_a()[axis]
-                    + u * (grid.get_b()[axis] - grid.get_a()[axis]);
+                const auto& bounds = grid.get_axis(axis);
+                point[axis] = bounds.a + u * (bounds.b - bounds.a);
             }
             id = grid.coord_to_id(point);
         } else {
