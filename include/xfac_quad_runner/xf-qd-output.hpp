@@ -179,7 +179,8 @@ std::ostream& operator<<(std::ostream& os, const TTErrorOnGrid<Scalar>& e)
     return os;
 }
 
-// Error calculation:
+/// Sample equally spaced indices from 0 to N-1, rounding ties upward.
+/// Evaluate both functions on the exact ID even when coordinates coincide.
 template <typename Scalar, typename Sint>
 TTErrorOnGrid<Scalar> error_TT_on_grid_point(
     const xfac_quad::TensorTrain<std::complex<Scalar>>& tt,
@@ -197,26 +198,27 @@ TTErrorOnGrid<Scalar> error_TT_on_grid_point(
     out.abs_abs.resize(nb_point);
     out.abs_rel.resize(nb_point);
 
-    std::vector<Scalar> l_point = linspace(grid.get_a(), grid.get_b(), nb_point);
-    std::vector<Complex> l_ref_i(nb_point);
-    std::vector<Complex> l_res_tt(nb_point);
+    out.l_point.resize(nb_point);
+    out.l_ref.resize(nb_point);
+    out.l_tt.resize(nb_point);
 
-
+    // Distribute the remainder without forming i*(N-1) or dividing per sample.
+    const Sint intervals = nb_point > 1 ? nb_point - 1 : 1;
+    const Sint last = grid.get_N() - 1;
+    const Sint stride = last / intervals;
+    const Sint remainder = last % intervals;
+    Sint k = 0;
+    Sint carry = intervals / 2;  // Round to nearest, with ties upward.
     for (int i = 0; i < nb_point; i++)
     {
-        Scalar x = l_point[i];
-        std::vector<int> id = grid.coord_to_id(x);
+        const auto id = grid.index_to_id(k);
+        out.l_point[i] = grid.index_to_coord(k);
+        out.l_ref[i] = gf_id(id);
+        out.l_tt[i] = tt.eval(id);
 
-        Complex ref_i = gf_id(id);
-        l_ref_i[i] = ref_i;
-
-        Complex res_tt = tt.eval(id);
-        l_res_tt[i] = res_tt;
-
-        Complex diff = ref_i - res_tt;
-
-        Scalar abs_diff = std::abs(diff);
-        Scalar ref_norm = std::abs(ref_i);
+        const Complex diff = out.l_ref[i] - out.l_tt[i];
+        const Scalar abs_diff = std::abs(diff);
+        const Scalar ref_norm = std::abs(out.l_ref[i]);
 
         // signed errors
         out.real_abs[i] = diff.real();
@@ -236,10 +238,14 @@ TTErrorOnGrid<Scalar> error_TT_on_grid_point(
             out.imag_rel[i] = 0;
             out.abs_rel[i]  = 0;
         }
+
+        k += stride;
+        carry += remainder;
+        if (carry >= intervals) {
+            carry -= intervals;
+            ++k;
+        }
     }
-    out.l_point = l_point;
-    out.l_ref = l_ref_i;
-    out.l_tt = l_res_tt;
     out.compute_summary();
     return out;
 }

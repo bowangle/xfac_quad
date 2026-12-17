@@ -1,5 +1,6 @@
 #include <xfac_quad_runner/xf-qd-runner.hpp>
 
+#include <algorithm>
 #include <cassert>
 #include <filesystem>
 
@@ -22,8 +23,45 @@ void check_samples(auto& runner, const Id& first, const Id& next, CacheLevel cac
     assert(runner.counter_cached == hits);
 }
 
+// A rank-one train that distinguishes adjacent IDs even when double cannot.
+template <class Sint>
+std::vector<Sint> error_samples(int width, int count)
+{
+    qtgrid::QTGrid<double, Sint> grid(0, 1000, width);
+    xfac_quad::TensorTrain<Scalar> tt;
+    for (int i = 0; i < width; ++i) {
+        auto& core = tt.M.emplace_back(1, 2, 1);
+        core(0, 0, 0) = 1;
+        core(0, 1, 0) = i == 0 ? 2 : 1;
+    }
+
+    std::vector<Sint> indices;
+    const auto report = error_TT_on_grid_point<double, Sint>(tt, [&](const Id& id) {
+        indices.push_back(grid.id_to_index(id));
+        return Scalar(1 + id[0]);
+    }, grid, count);
+    assert(indices.size() == static_cast<std::size_t>(count));
+    assert(report.l_ref == report.l_tt);
+    for (int i = 0; i < count; ++i)
+        assert(report.l_point[i] == grid.index_to_coord(indices[i]));
+    return indices;
+}
+
 int main()
 {
+    assert(error_samples<long long>(2, 1) == std::vector<long long>{0});
+    assert(error_samples<long long>(2, 5) == std::vector<long long>({0, 1, 2, 2, 3}));
+
+    // The old floating-point linspace overshot 1000 at the last sample.
+    const auto samples = error_samples<util::i128>(bits, 1000);
+    assert(samples.front() == 0 && samples.back() == (util::i128(1) << bits) - 1);
+    assert(std::count_if(samples.begin(), samples.end(), [](auto k) { return k & 1; }) == 500);
+
+    // Multiplying the last index by the sample number before dividing would overflow.
+    const auto last = (util::i128(1) << 126) - 1;
+    assert(error_samples<util::i128>(126, 4) ==
+           std::vector<util::i128>({0, last / 3, 2 * (last / 3), last}));
+
     qtgrid::QTGrid<double, util::i128> grid(0, 1e6, bits);
     qtgrid::MultQTGrid<double, util::i128> mgrid({0, 0}, {1e6, 1e6}, {bits, bits});
     const auto tree = xfac_quad::makeTuckerTree(2, bits);
