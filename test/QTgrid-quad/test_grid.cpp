@@ -141,8 +141,9 @@ void test_index_conversions() {
     // Integer-only conversions remain exact even when coordinates alias.
     using I = util::i128;
     const I last = (I(1) << 126) - 1;
-    assert(qtgrid_detail::index_to_id(last, 126) == std::vector<int>(126, 1));
-    assert(qtgrid_detail::id_to_index<I>(std::vector<int>(126, 1)) == last);
+    const QTGrid<double, I> widest(0, 1, 126);
+    assert(widest.index_to_id(last) == std::vector<int>(126, 1));
+    assert(widest.id_to_index(std::vector<int>(126, 1)) == last);
     const MultQTGrid<double, I> wide({0, 0}, {1, 1}, {126, 75});
     const std::vector<I> indices{last, (I(1) << 74) + 1};
     const auto id = wide.index_to_id(indices);
@@ -164,6 +165,9 @@ void test_axis_validation() {
     const auto& axis = single.get_axis();
     single.update_padding_1l_bit();
     assert(axis.N == 16 && axis.k_offset == 8 && axis.dx == 0.125);
+    assert(axis.index_to_coord(9) == 0.125 && axis.coord_to_index(0.125) == 9);
+    single.update_padding_1h_bit();
+    assert(axis.N == 32 && axis.b == 3 && axis.coord_to_index(0.125) == 9);
 }
 
 void test_bit_validation() {
@@ -476,6 +480,17 @@ void test_repeated_padding_json() {
     assert(loaded.get_dx() == step && loaded.get_b() == grid.get_b());
 }
 
+void test_json_bit_width() {
+    const std::string path = "grid_bad_width.json";
+    for (const json& invalid : json::array({-1, 63, 3.75, 1e100, 4294967304ULL,
+                                           18446744073709551615ULL, "3", true, nullptr})) {
+        std::ofstream(path) << json{{"a", 0}, {"b", 1}, {"nBits", invalid}};
+        expect_throw<std::runtime_error>([&] { GridD_LL bad(path); });
+        std::ofstream(path) << json{{"a", {0}}, {"b", {1}}, {"nBits", {invalid}}};
+        expect_throw<std::runtime_error>([&] { MultQTGrid<double, long long> bad(path); });
+    }
+}
+
 void test_reference_json_compatibility() {
     const std::string path = "grid_legacy_test.json";
     json j = {{"a", -2}, {"b", 2}, {"nBits", 3}};
@@ -597,6 +612,7 @@ int main() {
     test_padded_json_roundtrip<float128>();
     test_padded_json_roundtrip<dd_128>();
     test_repeated_padding_json();
+    test_json_bit_width();
     test_reference_json_compatibility();
     test_dd128_exact_save_load_roundtrip<long long>();
     test_dd128_exact_save_load_roundtrip<util::i128>();

@@ -159,8 +159,13 @@ void test_multigrid() {
     assert(grid.get_dim() == 2);
     assert(grid.get_tensorLen() == 25);
     assert(grid.get_a() == a && grid.get_b() == b && grid.get_nBits() == nBits);
-    const auto counts = grid.get_N();
-    const auto steps = grid.get_dx();
+    static_assert(std::is_same_v<decltype(grid.get_a()), const std::vector<Scalar>&>);
+    static_assert(std::is_same_v<decltype(grid.get_b()), const std::vector<Scalar>&>);
+    static_assert(std::is_same_v<decltype(grid.get_nBits()), const std::vector<int>&>);
+    static_assert(std::is_same_v<decltype(grid.get_N()), const std::vector<Sint>&>);
+    static_assert(std::is_same_v<decltype(grid.get_dx()), const std::vector<Scalar>&>);
+    const auto& counts = grid.get_N();
+    const auto& steps = grid.get_dx();
     for (int i = 0; i < grid.get_dim(); ++i) {
         const QTGrid<Scalar, Sint> single(a[i], b[i], nBits[i]);
         const auto& axis = grid.get_axis(i);
@@ -168,7 +173,8 @@ void test_multigrid() {
         assert(axis.nBits == single.get_nBits() && axis.N == single.get_N());
         assert(axis.dx == single.get_dx() && steps[i] == axis.dx && counts[i] == axis.N);
         assert(axis.k_offset == single.get_k_offset() && axis.x_ref == single.get_x_ref());
-        assert(qtgrid_detail::index_to_coord(Sint(3), axis) == single.index_to_coord(3));
+        assert(axis.index_to_coord(3) == single.index_to_coord(3));
+        assert(axis.coord_to_index(single.index_to_coord(3)) == 3);
     }
 }
 
@@ -275,8 +281,48 @@ void test_dd128_exact_save_load_roundtrip_multigrid()
 }
 
 
-int main() {
+template <typename Grid>
+void expect_invalid_json(const std::string& path) {
+    try {
+        Grid bad(path);
+        assert(false && "invalid grid JSON accepted");
+    } catch (const std::runtime_error&) {}
+}
 
+void test_multigrid_json_fields() {
+    const auto radius = pi<float128>();
+    const MultGridQ_QI grid({-radius, 0}, {radius, radius / 3}, {60, 12});
+    grid.save_json("multigrid_quad");
+    for (const char* path : {"multigrid_quad_multgrid.json", "multigrid_quad_multgrid_E.json"}) {
+        const MultGridQ_QI loaded(path);
+        assert(loaded.get_a() == grid.get_a() && loaded.get_b() == grid.get_b());
+        assert(loaded.get_dx() == grid.get_dx());
+        assert(loaded.delta_volume() == grid.delta_volume());
+    }
+
+    const std::string path = "multigrid_legacy.json";
+    std::ofstream(path) << R"({"a":[0,"-1"],"b":["1",2],"nBits":[3,4]})";
+    const MultGridD_LL legacy(path);
+    assert(legacy.get_a() == std::vector<double>({0, -1}));
+    assert(legacy.get_b() == std::vector<double>({1, 2}));
+    std::ofstream(path) << R"({"a":[9007199254740993],"b":[9007199254740995],"nBits":[1]})";
+    assert(MultGridDD_LL(path).get_dx()[0] == dd_128(1));
+    assert(MultGridQ_LL(path).get_dx()[0] == float128(1));
+    for (const char* invalid : {
+            R"({"a":["nonsense"],"b":[1],"nBits":[3]})",
+            R"({"a":[0],"b":["1e2junk"],"nBits":[3]})",
+            R"({"a":[0,1],"b":[1,2],"nBits":[3]})",
+            R"({"a":[0],"b":[1],"nBits":[3,4]})",
+            R"({"a":0,"b":[1],"nBits":[3]})"}) {
+        std::ofstream(path) << invalid;
+        expect_invalid_json<MultGridD_LL>(path);
+        expect_invalid_json<MultGridDD_LL>(path);
+        expect_invalid_json<MultGridQ_LL>(path);
+    }
+}
+
+int main() {
+    test_multigrid_json_fields();
     test_multigrid<double, long long>();
     test_multigrid<double, util::i128>();
     test_multigrid<float128, long long>();
