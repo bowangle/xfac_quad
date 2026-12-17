@@ -51,18 +51,18 @@ struct TensorTrain {
         return sum(weight);
     }
 
-    /// compute the overlap with another tensor train
+    /// Original xfac convention: sum over id of eval(id) * conj(tt.eval(id)).
     T overlap(const TensorTrain<T>& tt) const
     {
-        if (M.empty() || tt.M.empty()) return 0;
+        if (M.empty() || tt.M.empty()) return T(0);
         if (M.size() != tt.M.size())
             throw std::invalid_argument("tt1.overlap(tt2) with different lengths");
         using Mat=Eigen::Matrix<T,Eigen::Dynamic,Eigen::Dynamic>;
         Mat L=Mat::Identity(1,1);
-        for(auto p=0u; p<M.size(); p++) {  // L(A,B) = L(a,b)*N(a,s,A)*M(b,s,B)
-            Mat LN=L.transpose()*tt.M.at(p).flatten_as_matrix1_const();
+        for(auto p=0u; p<M.size(); p++) {
+            Mat LN=L.adjoint()*tt.M.at(p).flatten_as_matrix1_const();
             auto LNm=Eigen::Map<Mat>(LN.data(), LN.rows()*static_cast<Eigen::Index>(tt.M[p].n_cols), tt.M[p].n_slices);
-            L=LNm.transpose()*M[p].flatten_as_matrix2_const();
+            L=LNm.adjoint()*M[p].flatten_as_matrix2_const();
         }
         return L(0,0);
     }

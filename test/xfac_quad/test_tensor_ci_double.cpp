@@ -40,6 +40,19 @@ bool check_lt(std::string const& expr, A const& val, B const& tol) {
     return true;
 }
 
+TEST_CASE("Complex tensor train overlap conjugates the argument", "[tensor_train][overlap]")
+{
+    TensorTrain<CT> a;
+    a.M.emplace_back(1, 2, 1).data = {CT(1), CT(0, 1)};
+    a.M.emplace_back(1, 2, 1).data = {CT(1), CT(0)};
+    auto b = a;
+    b.M[0].data[1] = CT(1);
+
+    REQUIRE(a.norm2() == CT(2));
+    REQUIRE(a.overlap(b) == CT(1, 1));
+    REQUIRE(b.overlap(a) == CT(1, -1));
+}
+
 TEST_CASE("TensorFunction evaluates repeated batch IDs once", "[cache]")
 {
     const bool concatenate = GENERATE(true, false);
